@@ -1,6 +1,8 @@
-# MissAV 综合增强（missav-enhancer）
+# MissAV 综合增强（含 Jable / GetAV）
 
-适用于 [MissAV](https://missav.ws/)、[Jable](https://jable.tv/) 与 [GetAV](https://getav.net/) 的油猴（Tampermonkey / Violentmonkey）用户脚本：三站统一标题增强 + MissAV 四个专属功能 + GetAV 界面增强。
+适用于 [MissAV](https://missav.ws/)、[Jable](https://jable.tv/) 与 [GetAV](https://getav.net/) 的油猴（Tampermonkey / Violentmonkey）用户脚本：三站统一中文标题链 + 三站影片介绍 + MissAV 专属功能（翻页去重 / 片单网格化 / 预览独占 / 标题完整显示）+ Jable 标题增强 + GetAV 界面增强。脚本文件为 `missav-enhancer.user.js`。
+
+> ⚠️ **改名提示（v4.1.0 起）**：`@name` 由「MissAV 综合增强（翻页去重 + 标题修正 + 片单网格化）」改为「MissAV 综合增强（含 Jable / GetAV）」，脚本管理器会视为新脚本。升级时请**先删除旧版，再安装新版**，否则同一页面会跑两份。标题缓存与 API Key 存在脚本管理器的脚本级存储里，删除旧脚本通常会一并清除，**建议升级前先在面板「导出配置+缓存」，装好新版后再「导入」**。
 
 > ⚠️ **迁移提示（v4.0.0 起）**：本脚本已并入原「GetAV 视频标题完整显示」脚本的全部功能。请**先删除旧 GetAV 脚本**，避免重复运行。
 
@@ -25,11 +27,11 @@ MissAV 列表页码翻页时，服务端常在页边界返回与之前页面重�
 
 站点自带的中文标题机翻质量差，演员名也常被错译。脚本按统一优先级链取中文标题（见「三站统一标题解析」）：
 
-- **无需任何 Key**：正式版先查 GetAV 精校中字，再查 Jable 官方繁中；研发版再补查 Manko 中文资料，命中即显示并缓存；
-- **填了大模型 Key（可选）**：两个免费中文源都没收录的番号，才抓日文原标题交给大模型重译为自然流畅的简体中文（演员名按通行译名或自然音译），结果持久缓存，每部影片只翻译一次。内置 Kimi（Moonshot）/ DeepSeek / OpenAI / 智谱 GLM 四个常用预设——下拉选择后 API 地址与默认模型自动填好，只需粘贴 Key；「自定义…」支持任意 OpenAI 兼容接口；
+- **无需任何 Key**：按统一优先级链依次查 GetAV 精校中字 → Manko 中文资料，命中即显示并缓存；
+- **填了大模型 Key（可选）**：两个免费源都没收录的番号，才抓日文原标题交给大模型重译为自然流畅的简体中文（演员名按通行译名或自然音译），结果持久缓存，每部影片只翻译一次。内置 Kimi（Moonshot）/ DeepSeek / OpenAI / 智谱 GLM 四个常用预设——下拉选择后 API 地址与默认模型自动填好，只需粘贴 Key；「自定义…」支持任意 OpenAI 兼容接口；
 - 两个免费源都未收录、又没填 Key 时，保持站点原标题不变。
 - **首页、列表页、详情页、片单页都生效**：首页推荐位/AJAX 分区等晚到内容会自动补跑标题链（首屏 800ms、2.5s、6s 各一次），不需要刷新。
-- **MissAV 详情页影片介绍（研发版）**：详情 Tab 旁新增「影片介绍」，点击后按番号先读 netflav.com 的介绍正文与预览图，netflav 未收录（FC2、部分老番号）时自动回退 7mmtv.sx（中文详情优先、英文回退）；介绍文字和完整图片按原比例展示，图片宽度占满内容区，来源标注在面板底部。同一数据层也供 Jable 影片介绍卡片和 GetAV 演员卡片「影片介绍」Tab 使用。
+- **MissAV 详情页影片介绍**：详情 Tab 旁新增「影片介绍」，点击后按番号先读 netflav.com 的介绍正文与预览图，netflav 未收录（FC2、部分老番号）时自动回退 7mmtv.sx（中文详情优先、英文回退）；介绍文字和完整图片按原比例展示，图片宽度占满内容区，来源标注在面板底部。同一数据层也供 Jable 影片介绍卡片和 GetAV 演员卡片「影片介绍」Tab 使用。
 
 ## 功能三：片单网格化
 
@@ -46,23 +48,32 @@ MissAV 列表页码翻页时，服务端常在页边界返回与之前页面重�
 - **中文原标题**：封面左上角自动加红色「字幕」标识，一眼认出带中文字幕的影片；同时该官方翻译记入缓存（`zhSrc:'jable'`），其他站同番号影片直接复用。
 - **非中文原标题**：按三站统一优先级链解析（见下）。
 
-## 三站统一标题解析（缓存 → GetAV → Manko → Jable → 大模型）
+## 三站统一标题解析（缓存 → GetAV → Manko → 大模型）
 
 三站以番号为同一性主键互通标题缓存。任何一张卡片的非中文标题按以下优先级解析，**最大限度减少大模型调用**：
 
 1. **缓存**：已有中文标题直接显示（0 请求）；
 2. **GetAV 精校中字**：按番号跨站查询 `getav.net/zh/videos/<番号>`（服务端直出，无需 Key、无需 iframe），命中即显示并缓存——GetAV 的中文标题经过精校，质量最高；未收录的番号写 24 小时负缓存，不重复查询，过期后自动重查（也可用面板「重查未收录」立即重查）；
-3. **Jable 官方繁中**：GetAV 未收录的新片常能在 Jable 找到官方中文标题，命中即显示并缓存；
-4. **Manko 中文资料（研发版）**：缓存没有 Manko 结果时，优先通过 Manko 搜索和详情接口补查中文标题/简介；网络异常不写负缓存。
-5. **大模型**：免费来源都没有的番号，才用日文原标题调大模型重译（需要 API Key）。
+3. **Manko 中文资料**：缓存没有 Manko 结果时，通过 Manko 搜索与详情接口补查中文标题/简介；网络异常不写负缓存。
+4. **大模型**：免费来源都没有的番号，才用日文原标题调大模型重译（需要 API Key）。
 
-中文标题带来源标记（`zhSrc`），研发版优先级 **getav > manko > jable > llm**，正式版保持 **getav > jable > llm**：高优先级来源可以覆盖低优先级——缓存里的标题会随浏览不断升级成更准的版本。
+> v4.1.0 起 MissAV / GetAV **不再主动请求 Jable 详情页**取中文标题（Jable 挂在 Cloudflare 后面，跨站请求长期被拦）。在 Jable 页面自身看到的官方繁中标题仍会入缓存（`zhSrc:'jable'`），逛过 Jable 的用户在其他站同番号影片上依然能直接复用。
+
+中文标题带来源标记（`zhSrc`），优先级 **getav > manko > jable > llm**：高优先级来源可以覆盖低优先级——缓存里的标题会随浏览不断升级成更准的版本。
 
 ## 功能六：GetAV 界面增强
 
-原「GetAV 视频标题完整显示」脚本并入：列表标题解除两行截断、完整显示，「我的订阅」页改为三列网格卡片（窄屏两列），并用 title 属性补全被截断的文字。GetAV 本站的中文标题（精校）自动入缓存，供 MissAV / Jable 同番号影片复用。
+原「GetAV 视频标题完整显示」脚本并入：列表标题解除两行截断、完整显示，「我的订阅」页改为三列网格卡片（窄屏两列），并用 title 属性补全被截断的文字。订阅页系列卡片改按 `/series/<id>` 读取中文标题与 `og:image` 封面，系列名与封面不再缺半张；演员作品分页（`/stars/<id>?page=N`）返回时校验并恢复对应页码的内容；触摸设备上的收藏列表编辑按钮也能正常显示。GetAV 本站的中文标题（精校）自动入缓存，供 MissAV / Jable 同番号影片复用。
 
 > GetAV 已改用 React（Next.js）渲染：脚本会等页面水合（hydration）完成后再改 DOM/文本，避免 React 判定「服务端 HTML 与客户端不一致」而整棵重建（表现为按钮消失、设置菜单点了没反应）。站内客户端路由跳转（如从首页点进订阅页）同样会生效，无需刷新。
+
+## 功能七：影片介绍（三站共用）
+
+MissAV 详情页在原有 Tab 旁提供「影片介绍」；Jable 详情页有影片介绍卡片；GetAV 演员卡片是「简介 / 影片介绍」双 Tab。三站共用同一数据层：按番号先取 netflav.com 的介绍正文与预览图，netflav 未收录（FC2、部分老番号）时自动回退 7mmtv.sx（中文详情优先、英文回退）。
+
+- 介绍文字与完整图片按原比例展示，面板底部标注来源；
+- 老番号的 DMM 原图可能已下架并 302 到占位图，加载后按 `naturalWidth` 剔除，不出现整块空白；
+- 两源都明确未收录才显示「未找到」；只有请求失败才提示重试，不把网络故障当成「没有介绍」。
 
 ## 设置面板
 
@@ -81,12 +92,17 @@ MissAV 列表页码翻页时，服务端常在页边界返回与之前页面重�
 ```
 https://missav.ws/*
 https://missav.com/*
+https://missav.ai/*
+（@include 正则兜底所有 missav.<TLD> 变体）
 https://jable.tv/*
-*://getav.net/*
-*://*.getav.net/*
+*://getav.net/*    *://*.getav.net/*
+*://getav.co/*     *://*.getav.co/*
+*://getav.live/*   *://*.getav.live/*
+*://getav.top/*    *://*.getav.top/*
+*://getav.me/*     *://*.getav.me/*
 ```
 
-去重仅在同时存在卡片网格和 `?page=` 翻页链接的列表页上激活（MissAV）；标题修正作用于列表卡片与详情页 h1；网格化仅作用于 MissAV 片单页；Jable / GetAV 上启用标题增强，GetAV 上额外启用界面增强。
+去重仅在同时存在卡片网格和 `?page=` 翻页链接的列表页上激活（MissAV）；标题修正作用于列表卡片与详情页 h1；网格化仅作用于 MissAV 片单页；Jable / GetAV 上启用标题增强，GetAV 上额外启用界面增强；影片介绍在 MissAV / Jable 详情页与 GetAV 演员卡片提供。
 
 ## 实现说明
 
@@ -103,7 +119,7 @@ https://jable.tv/*
 
 ## 版本
 
-当前版本：**3.3.0**，详见 [CHANGELOG](./CHANGELOG.md)。
+当前版本：**4.1.0**，详见 [CHANGELOG](./CHANGELOG.md)。
 
 ## 发布流程
 
@@ -123,7 +139,7 @@ push 到 main → GitHub 触发 webhook → Sleazyfork 抓取 raw 文件 → @ve
      ```
      https://raw.githubusercontent.com/lingyuncrystal/missav-pagination-dedup/main/missav-enhancer.user.js
      ```
-   - ⚠️ v3.0.0 更名文件后，需把同步地址从旧的 `missav-list-enhancer.user.js` 改为上面的新地址（webhook 本身不用重配）。
+   - ⚠️ v3.0.0 更名文件后，需把同步地址从旧的 `missav-list-enhancer.user.js` 改为上面的新地址（webhook 本身不用重配）。v4.1.0 只改了 `@name`（页面显示名），**脚本文件名不变**，同步地址无需改动。
 2. 保存后页面会生成本脚本专属的 Webhook URL 和 Secret，复制它们：
    - 到 GitHub 仓库 **Settings → Webhooks → Add webhook**：Payload URL 填该地址，Secret 填生成的密钥，Content type 选 `application/json`，只勾 **push** 事件；
    - 或者在发布时设置环境变量 `SLEAZYFORK_WEBHOOK_URL`，`publish.sh` 会自动完成 webhook 配置。

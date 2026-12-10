@@ -111,7 +111,7 @@ const sameOriginResponse = await sameOriginGet('https://getav.net/zh/series/abc'
 assert(sameOriginResponse.status === 200 && sameOriginResponse.text.includes('中文系列'), '系列详情优先使用同源 fetch');
 assert(fetchArgs[1]?.credentials === 'same-origin', '同源请求显式携带当前登录态');
 
-const fetchMetaSnippet = between('    async function fetchGetavSeriesMeta(id, fallbackName)', '    /** 手机研发版备用');
+const fetchMetaSnippet = between('    async function fetchGetavSeriesMeta(id, fallbackName)', '    function openGetavVerifyPage() {');
 const staleImageCache = {
     '@getav-series:cached-logo': {
         zh: '旧缓存中文', image: 'https://getav.net/opengraph-image.png',

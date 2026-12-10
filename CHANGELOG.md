@@ -1,5 +1,17 @@
 # Changelog
 
+## [4.1.0] - 2026-12-10
+
+研发版 4.0.30-dev.11 ~ dev.44 全量并入正式版。**本版更换了 `@name`**（改为「MissAV 综合增强（含 Jable / GetAV）」），脚本管理器会把新版视为新脚本：升级请先删除旧版再安装，并建议先在面板「导出配置+缓存」，装好新版后再「导入」，详见 README 改名提示。
+
+- **新增 Manko 第三中文源**：标题链扩展为「缓存 → GetAV 精校 → Manko → 大模型」，Manko 命中后不再请求低优先级源；接口编码解码、双后端回退、24 小时负缓存与诊断来源统计一并加入，`@connect` 新增 `manko.fun` / `healertanker.com` / `alpharomeo.shop`。
+- **移除 Jable 外部获取**：MissAV / GetAV 不再请求 Jable 详情页取中文标题（Jable 处于 Cloudflare 之后，跨站请求长期被拦还拖慢链路）；Jable 页面自身的标题处理、字幕徽章与影片介绍不受影响，其官方繁中标题仍入缓存供其他站复用。
+- **新增三站影片介绍**：MissAV 详情页「影片介绍」Tab、Jable 详情页影片介绍卡片、GetAV 演员卡片「简介 / 影片介绍」双 Tab 共用同一数据层——以 netflav.com 为主源，未收录（FC2、部分老番号）时回退 7mmtv.sx（中文详情优先、英文回退）；按 `naturalWidth` 剔除已下架的占位图，来源标注在面板底部；演员卡片接近视口 300px 预载，失败可原位重试，支持 Next.js 客户端路由与 React 重渲染后自动恢复。
+- **GetAV 增强**：订阅页系列卡片按 `/series/<id>` 读取中文标题与 `og:image` 封面；列表返回的页码/内容恢复覆盖 `/zh/stars` 与 `/stars/<id>?page=N` 演员作品分页；视频详情默认禁止自动播放（Vidstack 的 `player.play()` 也拦截，面板可关，手动点击仍可播放）；触摸设备上收藏列表的编辑按钮常显。
+- **兼容范围**：新增 `getav.co` / `getav.live` / `getav.top` / `getav.me` 及其子域名匹配。
+- **设置面板**：四组配置默认全部收缩（含「大模型与 Key」），手机上不再一屏铺满。
+- **文档与注释**：README 重写名称、标题链与各功能章节，修正滞后的版本号（3.3.0 → 4.1.0）与生效范围；代码里 getav/manko 的优先级注释与实现对齐（实现为 getav > manko）。
+
 ## [4.0.30-dev.44] - 2026-11-28
 
 - **影片介绍补上 7mmtv 兜底**：netflav 对 FC2 / 老番号收录不全，`fetchFilmIntro()` 改为「先 netflav，未收录再走 7mmtv」；7mmtv 继续沿用原来的中文详情优先、英文回退解析（文字取 `.video-introduction-images-text`，图片取 `#fullvideo_showallcg`），部分番号只有图无字时只展示图片。

@@ -1,13 +1,13 @@
 // ==UserScript==
-// @name         MissAV 综合增强（研发版：翻页去重 + 标题修正 + 片单网格化）
-// @namespace    https://missav.ws/dev
-// @version      4.0.30-dev.44
-// @description  MissAV / Jable / GetAV 三站合一：1) 翻页去重（MissAV）；2) 三站统一标题增强——中文标题按「缓存 → GetAV 精校中字 → Manko → 大模型」优先级解析，番号为同一性主键跨站复用，最大限度少用大模型；大模型服务内置 Kimi/DeepSeek/OpenAI/GLM 预设；3) 片单网格化（MissAV）；4) 预览独占（MissAV）；5) GetAV 界面增强——标题完整显示、订阅页网格卡片（原 GetAV 脚本并入）；6) 标题完整显示不省略（Jable + MissAV，同排卡片自动等高）
+// @name         MissAV 综合增强（含 Jable / GetAV）
+// @namespace    https://missav.ws/
+// @version      4.1.0
+// @description  三站（MissAV / Jable / GetAV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
 // @icon         https://missav.ws/favicon.ico
-// @updateURL    https://raw.githubusercontent.com/lingyuncrystal/missav-pagination-dedup/dev/missav-enhancer.user.js
-// @downloadURL  https://raw.githubusercontent.com/lingyuncrystal/missav-pagination-dedup/dev/missav-enhancer.user.js
+// @updateURL    https://raw.githubusercontent.com/lingyuncrystal/missav-pagination-dedup/main/missav-enhancer.user.js
+// @downloadURL  https://raw.githubusercontent.com/lingyuncrystal/missav-pagination-dedup/main/missav-enhancer.user.js
 // @match        https://missav.ws/*
 // @match        https://missav.com/*
 // @match        https://missav.ai/*
@@ -568,7 +568,7 @@
     }
 
     /* ---------------- 中文标题来源优先级 ----------------
-     * manko（中文资料）> getav（精校中字）> jable（官方繁中）> llm（大模型译文）。
+     * getav（精校中字）> manko（中文资料）> jable（官方繁中）> llm（大模型译文）。
      * 高优先级来源可以覆盖低优先级；低优先级永远不能覆盖高优先级。
      * 旧缓存条目没有 zhSrc 字段：有 zh 即视为 llm 级（1）。 */
     const ZH_SRC_PRIORITY = { getav: 4, manko: 3, jable: 2, llm: 1 };
@@ -959,7 +959,7 @@
         }
     }
 
-    /** 手机研发版备用：在 GetAV 顶层页面由脚本自身读取标题并写入共享缓存。 */
+    /** 手机端备用：在 GetAV 顶层页面由脚本自身读取标题并写入共享缓存。 */
     function openGetavVerifyPage() {
         const card = collectCards().find((c) => c && c.slug && /\d/.test(c.slug));
         const slug = card ? card.slug : slugFromHref(location.href);
@@ -1059,7 +1059,7 @@
         }
     }
 
-    /* ---------------- Manko 中文资料源（研发版第三源） ----------------
+    /* ---------------- Manko 中文资料源（第三中文源） ----------------
      * manko.fun 页面把检索 API 代理到公开的后端域名，返回轻量字节编码的 JSON。
      * 这里先检索番号拿到内部 _id，再读取详情；不依赖 Cloudflare 页面 DOM，且只把
      * 详情中的 zh 标题/简介写入缓存。网络异常不写负缓存，404/空结果才记 mankoMiss。 */
@@ -1918,7 +1918,7 @@
             '<button id="mve-retry" style="flex:1;' + ghostBtn + '">重查未收录</button>' +
             '<button id="mve-diag" style="flex:1;' + ghostBtn + '">诊断</button>' +
             '</div>' +
-            '<button id="mve-getav-verify" style="width:100%;margin-top:8px;' + ghostBtn + '">打开 GetAV 验证页（研发版）</button>' +
+            '<button id="mve-getav-verify" style="width:100%;margin-top:8px;' + ghostBtn + '">打开 GetAV 验证页</button>' +
             '<pre id="mve-diag-out" style="display:none;margin-top:6px;padding:8px;border-radius:6px;background:#12151d;color:#9db8dd;font-size:11px;white-space:pre-wrap;word-break:break-all;max-height:180px;overflow:auto"></pre>' +
             '</div>' +
             '</details>' +
@@ -2062,7 +2062,7 @@
                        : '，但解析不到合规标题（异常页面，前 100 字：' + r.text.slice(0, 100).replace(/\s+/g, ' ') + '）');
             } catch (e) {
                 lines[lines.length - 1] = 'GetAV 查询：✗ 失败——' + e.message +
-                    '（研发版可点「打开 GetAV 验证页」，由手机顶层页面读取标题）';
+                    '（可点「打开 GetAV 验证页」，由手机顶层页面读取标题）';
             }
             out.textContent = lines.join('\n');
         }
