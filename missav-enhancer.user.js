@@ -1,29 +1,48 @@
 // ==UserScript==
-// @name         MissAV 综合增强（翻页去重 + 标题修正 + 片单网格化）
-// @namespace    https://missav.ws/
-// @version      4.0.30
-// @description  MissAV / Jable / GetAV 三站合一：1) 翻页去重（MissAV）；2) 三站统一标题增强——中文标题按「缓存 → GetAV 精校中字 → 大模型」优先级解析，番号为同一性主键跨站复用，最大限度少用大模型；大模型服务内置 Kimi/DeepSeek/OpenAI/GLM 预设；3) 片单网格化（MissAV）；4) 预览独占（MissAV）；5) GetAV 界面增强——标题完整显示、订阅页网格卡片（原 GetAV 脚本并入）；6) 标题完整显示不省略（Jable + MissAV，同排卡片自动等高）
+// @name         MissAV 综合增强（研发版：翻页去重 + 标题修正 + 片单网格化）
+// @namespace    https://missav.ws/dev
+// @version      4.0.30-dev.44
+// @description  MissAV / Jable / GetAV 三站合一：1) 翻页去重（MissAV）；2) 三站统一标题增强——中文标题按「缓存 → GetAV 精校中字 → Manko → 大模型」优先级解析，番号为同一性主键跨站复用，最大限度少用大模型；大模型服务内置 Kimi/DeepSeek/OpenAI/GLM 预设；3) 片单网格化（MissAV）；4) 预览独占（MissAV）；5) GetAV 界面增强——标题完整显示、订阅页网格卡片（原 GetAV 脚本并入）；6) 标题完整显示不省略（Jable + MissAV，同排卡片自动等高）
 // @author       Phaeton
 // @license      MIT
 // @icon         https://missav.ws/favicon.ico
-// @updateURL    https://raw.githubusercontent.com/lingyuncrystal/missav-pagination-dedup/main/missav-enhancer.user.js
-// @downloadURL  https://raw.githubusercontent.com/lingyuncrystal/missav-pagination-dedup/main/missav-enhancer.user.js
+// @updateURL    https://raw.githubusercontent.com/lingyuncrystal/missav-pagination-dedup/dev/missav-enhancer.user.js
+// @downloadURL  https://raw.githubusercontent.com/lingyuncrystal/missav-pagination-dedup/dev/missav-enhancer.user.js
 // @match        https://missav.ws/*
 // @match        https://missav.com/*
 // @match        https://missav.ai/*
 // @match        https://jable.tv/*
 // @match        *://getav.net/*
 // @match        *://*.getav.net/*
+// @match        *://getav.co/*
+// @match        *://*.getav.co/*
+// @match        *://getav.live/*
+// @match        *://*.getav.live/*
+// @match        *://getav.top/*
+// @match        *://*.getav.top/*
+// @match        *://getav.me/*
+// @match        *://*.getav.me/*
 // MissAV 经常更换域名后缀，用 @include 正则兜底所有 missav.<TLD> 变体
 // （正则要求 missav. 后紧跟纯字母 TLD 和 /，不会被 missav.evil.com 这类域名欺骗）
 // @include      /^https?:\/\/([^/]*\.)?missav\.[a-z]{2,}\//
-// @run-at       document-idle
+// @run-at       document-start
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
+// @grant        GM_openInTab
+// @grant        unsafeWindow
 // @connect      getav.net
+// @connect      getav.co
+// @connect      getav.live
+// @connect      getav.top
+// @connect      getav.me
 // @connect      jable.tv
+// @connect      netflav.com
+// @connect      7mmtv.sx
+// @connect      manko.fun
+// @connect      healertanker.com
+// @connect      alpharomeo.shop
 // @connect      api.moonshot.cn
 // @connect      api.deepseek.com
 // @connect      api.openai.com
@@ -44,7 +63,7 @@
 
     /** 站点识别：rescue/grid/dedup/preview 是 MissAV 专属，getav-ui 是 GetAV 专属；titles 与设置面板三站共用 */
     const SITE = /(^|\.)jable\.tv$/i.test(location.hostname) ? 'jable'
-        : /(^|\.)getav\.net$/i.test(location.hostname) ? 'getav'
+        : /(^|\.)getav\.(?:net|co|live|top|me)$/i.test(location.hostname) ? 'getav'
         : 'missav';
 
     /** 统一日志（用 warn 级别，普通控制台过滤 info 时仍可见） */
@@ -127,16 +146,23 @@
         return false;
     }
 
-    /** 从链接（或当前 URL）提取番号 slug：路径末段小写，如 madv-646 */
+    /**
+     * MissAV 给带字幕/无码版本的详情页 URL 追加后缀（如 ipzz-963-chinese-subtitle）。
+     * 番号是跨站同一性主键（缓存键 + GetAV 查询参数 + netflav 影片介绍查询），必须剥掉后缀
+     * 还原成标准番号，否则 GetAV 查询全部 404、缓存键被污染、跨站复用失效。
+     * Jable / GetAV 各自解析出 slug 后也复用这一个剥离规则。
+     */
+    function baseCodeFromSlug(raw) {
+        return String(raw || '').replace(/-(chinese-subtitle|english-subtitle|uncensored-leak|uncensored)$/i, '');
+    }
+
+    /** 从链接（或当前 URL）提取番号 slug：路径末段小写并去掉版本后缀，如 madv-646 */
     function slugFromHref(href) {
         try {
             const seg = new URL(href, location.origin).pathname.split('/').filter(Boolean);
             const raw = (seg[seg.length - 1] || '').toLowerCase();
             if (!raw) return null;
-            // MissAV 给带字幕/无码版本的详情页 URL 追加后缀（如 ipzz-963-chinese-subtitle）。
-            // 番号是跨站同一性主键（缓存键 + GetAV 查询参数），必须剥掉后缀还原成标准番号，
-            // 否则 GetAV 查询全部 404、缓存键被污染、跨站复用失效。
-            return raw.replace(/-(chinese-subtitle|english-subtitle|uncensored-leak|uncensored)$/i, '') || null;
+            return baseCodeFromSlug(raw) || null;
         } catch {
             return null;
         }
@@ -410,7 +436,71 @@
     }
 
     /* ================================================================
-     * 模块五 titles：标题修正（中文标题链：缓存 → GetAV → Jable → 大模型）
+     * 模块四-b getav-no-autoplay：GetAV 视频详情禁止自动播放
+     * Vidstack 可能通过 player.play() 自动播放，仅删除 autoplay 属性不够。
+     * document-start 时装好捕获监听；非用户手势触发的 play/playing 立即暂停。
+     * 用户主动点击/按键操作播放器后，把对应 video 加入白名单，后续缓冲恢复、
+     * 暂停后继续播放均不受影响。只监听，不在 React 水合前改 DOM。
+     * ================================================================ */
+
+    function isGetavVideoDetailPage() {
+        return SITE === 'getav' && /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?videos\/[^/]+\/?$/i.test(location.pathname);
+    }
+
+    const getavManualPlayVideos = new WeakSet();
+    let getavManualPlayer = null;
+    let getavManualPlayAt = 0;
+    let getavNoAutoplayInstalled = false;
+
+    function getavPlayerRoot(target) {
+        if (!target || typeof target.closest !== 'function') return null;
+        return target.closest('[data-media-player]') || (target.tagName === 'VIDEO' ? target : null);
+    }
+
+    function noteGetavManualPlay(event) {
+        if (!config.getavNoAutoplay || !isGetavVideoDetailPage() || event.isTrusted === false) return;
+        if (event.type === 'keydown' && !['Enter', ' '].includes(event.key)) return;
+        const player = getavPlayerRoot(event.target);
+        if (!player) return;
+        getavManualPlayer = player;
+        getavManualPlayAt = Date.now();
+    }
+
+    function guardGetavAutoplay(video, event) {
+        if (!config.getavNoAutoplay || !isGetavVideoDetailPage()) return;
+        if (!video || video.tagName !== 'VIDEO' || isPreviewVideo(video)) return;
+        const player = getavPlayerRoot(video);
+        if (player && player === getavManualPlayer && Date.now() - getavManualPlayAt < 15000) {
+            getavManualPlayVideos.add(video);
+        }
+        video.autoplay = false;
+        if (typeof video.removeAttribute === 'function') video.removeAttribute('autoplay');
+        if (getavManualPlayVideos.has(video)) return;
+        if (!video.paused && typeof video.pause === 'function') video.pause();
+        if (event) {
+            // play 不可取消，但停止继续传播可避免播放器把这次自动播放当成用户播放。
+            if (typeof event.preventDefault === 'function') event.preventDefault();
+            if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+        }
+    }
+
+    function applyGetavNoAutoplay() {
+        if (!config.getavNoAutoplay || !isGetavVideoDetailPage()) return;
+        document.querySelectorAll('video').forEach((video) => guardGetavAutoplay(video));
+    }
+
+    function initGetavNoAutoplay() {
+        if (getavNoAutoplayInstalled) return;
+        getavNoAutoplayInstalled = true;
+        document.addEventListener('pointerdown', noteGetavManualPlay, true);
+        document.addEventListener('keydown', noteGetavManualPlay, true);
+        document.addEventListener('play', (event) => guardGetavAutoplay(event.target, event), true);
+        document.addEventListener('playing', (event) => guardGetavAutoplay(event.target, event), true);
+        window.addEventListener('pageshow', applyGetavNoAutoplay);
+    }
+
+    /* ================================================================
+     * 模块五 titles：标题修正（中文标题链：缓存 → GetAV → Manko → 大模型）
      * 大模型服务商预设见 PROVIDERS：选中即自动填好地址与默认模型，
      * 用户只需粘贴 Key；「自定义」保留手填入口（OpenAI 兼容接口）。
      * Jable 走独立流程：中文原标题封面加「字幕」徽章，日文原标题
@@ -441,6 +531,7 @@
         dedupEnabled: true, // 翻页去重总开关（保存后刷新页面生效）
         gridEnabled: true, // 片单网格化总开关（保存后刷新页面生效）
         previewExclusive: true, // 预览独占：新预览播放时自动暂停上一个（保存后刷新页面生效）
+        getavNoAutoplay: true, // GetAV 视频详情：禁止自动播放，用户主动播放后不再拦截
     };
 
     const hasGM = typeof GM_setValue === 'function' && typeof GM_getValue === 'function';
@@ -477,10 +568,10 @@
     }
 
     /* ---------------- 中文标题来源优先级 ----------------
-     * getav（精校中字，最准）> jable（官方繁中）> llm（大模型译文）。
+     * manko（中文资料）> getav（精校中字）> jable（官方繁中）> llm（大模型译文）。
      * 高优先级来源可以覆盖低优先级；低优先级永远不能覆盖高优先级。
      * 旧缓存条目没有 zhSrc 字段：有 zh 即视为 llm 级（1）。 */
-    const ZH_SRC_PRIORITY = { getav: 3, jable: 2, llm: 1 };
+    const ZH_SRC_PRIORITY = { getav: 4, manko: 3, jable: 2, llm: 1 };
 
     /** 按优先级写入中文标题；返回是否真正发生变更（供保存缓存判断） */
     function setZh(slug, zh, src) {
@@ -564,8 +655,8 @@
         const storedVer = hasGM ? GM_getValue(verKey, 0) : Number(localStorage.getItem('mve-prompt-ver') || 0);
         if (storedVer !== PROMPT_VERSION) {
             Object.keys(cache).forEach((k) => {
-                // Jable 官方中文（zhSrc:'jable'）不是大模型产物，不随提示词升级作废
-                if (cache[k] && cache[k].zhSrc !== 'jable') delete cache[k].zh;
+                // 免费来源不是大模型产物，不随提示词升级作废
+                if (cache[k] && !['getav', 'jable', 'manko'].includes(cache[k].zhSrc)) delete cache[k].zh;
             });
             saveCache(cache);
             if (hasGM) GM_setValue(verKey, PROMPT_VERSION);
@@ -673,7 +764,7 @@
         });
     }
 
-    /* ---------------- GetAV 中文标题源（优先级最高：精校中字） ----------------
+    /* ---------------- GetAV 中文标题源（优先级第三：精校中字） ----------------
      * GetAV 视频页（/zh/videos/<番号>）服务端直出完整中文标题，
      * 油猴 GM_xhr 跨站 GET 即可拿到，无需 iframe、无 Cloudflare。
      * 未收录的番号记负缓存 getavMiss（7 天），避免每次翻页重复查询。 */
@@ -690,6 +781,26 @@
             GM_xmlhttpRequest({
                 method: 'GET',
                 url,
+                timeout: 30000,
+                onload: (r) => resolve({ status: r.status, text: r.responseText }),
+                onerror: () => reject(new Error('网络错误')),
+                ontimeout: () => reject(new Error('超时')),
+            });
+        });
+    }
+
+    /** 跨站 POST，供 7mmtv 的番号搜索表单使用（影片介绍的兜底数据源） */
+    function httpPost(url, body) {
+        return new Promise((resolve, reject) => {
+            if (typeof GM_xmlhttpRequest !== 'function') {
+                reject(new Error('当前脚本管理器不支持 GM_xmlhttpRequest'));
+                return;
+            }
+            GM_xmlhttpRequest({
+                method: 'POST',
+                url,
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                data: body,
                 timeout: 30000,
                 onload: (r) => resolve({ status: r.status, text: r.responseText }),
                 onerror: () => reject(new Error('网络错误')),
@@ -739,7 +850,137 @@
         }
     }
 
-    /* ---------------- Jable 官方中文标题源（优先级第二） ----------------
+    /** ---------------- GetAV 系列详情中文名/图片源 ----------------
+     * 订阅页的系列卡片链接是 /series/<id>，详情 h1 直出本地化系列名称。
+     * 系列详情没有专属 og:image（只是全站通用图），封面改取详情首部作品缩略图。
+     * 在 GetAV 站内优先用同源 fetch：携带当前登录态，也避免 GM_xhr 丢失 Cookie/会话。
+     */
+    const GETAV_SERIES_IMAGE_MISS_TTL = 24 * 3600 * 1000;
+
+    function getavSeriesCacheKey(id) {
+        return '@getav-series:' + String(id || '').toLowerCase();
+    }
+
+    function getavSeriesLocale() {
+        const match = location.pathname.match(/^\/([a-z]{2}(?:-[a-z]{2})?)(?:\/|$)/i);
+        return match ? match[1].toLowerCase() : 'zh';
+    }
+
+    /** 全站分享图、品牌图和头像都不是系列封面，包括旧版本已写入缓存的值。 */
+    function isGetavSeriesImageUsable(image) {
+        const src = String(image || '').trim();
+        return !!src && !/opengraph-image|logo|favicon|avatar/i.test(src);
+    }
+
+    function parseGetavSeriesMeta(html, fallbackName) {
+        if (!html) return null;
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const heading = doc.querySelector('h1');
+        const headingName = heading ? heading.textContent.replace(/\s+/g, ' ').trim() : '';
+        const fallback = String(fallbackName || '').replace(/\s+/g, ' ').trim();
+        const name = headingName && HAN_RE.test(headingName) ? headingName
+            : (fallback && HAN_RE.test(fallback) ? fallback : '');
+        if (!name) return null;
+
+        let image = '';
+        const og = doc.querySelector('meta[property="og:image"][content],meta[name="twitter:image"][content]');
+        if (og) {
+            const candidate = og.getAttribute('content') || '';
+            // GetAV 系列页的默认 og:image 是通用 opengraph-image.png，不能当作封面。
+            if (isGetavSeriesImageUsable(candidate)) image = candidate;
+        }
+        if (!image) {
+            const images = [...doc.querySelectorAll('img[src],img[data-src],img[data-original]')].map((img) =>
+                img.getAttribute('data-src') || img.getAttribute('data-original') || img.getAttribute('src') || ''
+            ).filter(isGetavSeriesImageUsable);
+            // 只取详情里的真实作品封面；不能拿页面第一张品牌图或通用图凑数。
+            image = images.find((src) => /\/images\/cover\//i.test(src)) || '';
+        }
+        try {
+            image = image ? new URL(image, location.origin).href : '';
+        } catch { image = ''; }
+        if (!isGetavSeriesImageUsable(image)) image = '';
+
+        // 详情统计区直接提供全系列数量（例如“41 部作品”），不是当前分页的卡片数。
+        const stats = [...doc.querySelectorAll('.site-warm-stat-pill')].map((el) => el.textContent || '');
+        const countText = stats.find((text) => /部作品|部影片|\bvideos?\b|\bworks?\b/i.test(text)) ||
+            (doc.body ? doc.body.textContent || '' : '');
+        const countMatch = countText.match(/([\d,]+)\s*(?:部作品|部影片|\bvideos?\b|\bworks?\b)/i);
+        const parsedCount = countMatch ? Number(countMatch[1].replace(/,/g, '')) : NaN;
+        const count = Number.isInteger(parsedCount) && parsedCount >= 0 ? parsedCount : null;
+        return { name, image, count };
+    }
+
+    async function getavSeriesHttpGet(url) {
+        // 已实测同源 fetch 能取得完整 SSR HTML；优先复用页面会话，失败再走 GM_xhr。
+        try {
+            const response = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'text/html' } });
+            return { status: response.status, text: await response.text() };
+        } catch (e) {
+            log('GetAV 系列同源请求失败，改用 GM_xhr ' + url, e);
+            return httpGet(url);
+        }
+    }
+
+    async function fetchGetavSeriesMeta(id, fallbackName) {
+        const key = getavSeriesCacheKey(id);
+        const hit = cache[key];
+        const hasCount = hit && Number.isInteger(hit.count) && hit.count >= 0;
+        const countMissFresh = hit && hit.countChecked && hit.countCheckedAt &&
+            Date.now() - hit.countCheckedAt < GETAV_SERIES_IMAGE_MISS_TTL;
+        const cachedImage = hit && isGetavSeriesImageUsable(hit.image) ? hit.image : '';
+        if (hit && hit.zh && cachedImage && (hasCount || countMissFresh)) return hit;
+        try {
+            const base = location.origin + '/' + getavSeriesLocale();
+            const urls = [base + '/series/' + encodeURIComponent(id), base + '/series?id=' + encodeURIComponent(id)];
+            for (const url of urls) {
+                const r = await getavSeriesHttpGet(url);
+                if (r.status < 200 || r.status >= 300) continue;
+                const meta = parseGetavSeriesMeta(r.text, fallbackName || (hit && hit.zh));
+                if (!meta) continue;
+                const now = Date.now();
+                cache[key] = {
+                    zh: meta.name,
+                    image: meta.image,
+                    imageChecked: true,
+                    imageCheckedAt: now,
+                    count: meta.count,
+                    countChecked: true,
+                    countCheckedAt: now,
+                    zhSrc: 'getav-series',
+                    updatedAt: now,
+                };
+                return cache[key];
+            }
+            return null;
+        } catch (e) {
+            log('GetAV 系列详情查询失败 ' + id, e);
+            return null;
+        }
+    }
+
+    /** 手机研发版备用：在 GetAV 顶层页面由脚本自身读取标题并写入共享缓存。 */
+    function openGetavVerifyPage() {
+        const card = collectCards().find((c) => c && c.slug && /\d/.test(c.slug));
+        const slug = card ? card.slug : slugFromHref(location.href);
+        if (!slug || !/\d/.test(slug)) {
+            msg('当前页面没有识别到有效番号，请进入具体影片详情页或列表页后再试');
+            return;
+        }
+        const url = 'https://getav.net/zh/videos/' + encodeURIComponent(slug);
+        let tab = null;
+        if (typeof GM_openInTab === 'function') {
+            try { tab = GM_openInTab(url, { active: true, insert: true, setParent: true }); } catch (e) { log('GM_openInTab 失败', e); }
+        }
+        if (!tab) tab = window.open(url, '_blank');
+        if (tab) msg('已打开 GetAV 验证页；页面显示中文标题后返回，再点「重查未收录」');
+        else {
+            msg('新标签页被拦截，正在当前页打开 GetAV；完成后用浏览器返回原页面');
+            location.href = url;
+        }
+    }
+
+    /* ---------------- Jable 官方中文标题源（优先级第四） ----------------
      * Jable 视频页（/videos/<番号小写>/）服务端直出官方繁中标题（h4），
      * 未收录返回干净的 HTTP 404。与 GetAV 同规则：标题必须含番号本体，
      * 负缓存只认 404，异常页面不写。
@@ -818,6 +1059,89 @@
         }
     }
 
+    /* ---------------- Manko 中文资料源（研发版第三源） ----------------
+     * manko.fun 页面把检索 API 代理到公开的后端域名，返回轻量字节编码的 JSON。
+     * 这里先检索番号拿到内部 _id，再读取详情；不依赖 Cloudflare 页面 DOM，且只把
+     * 详情中的 zh 标题/简介写入缓存。网络异常不写负缓存，404/空结果才记 mankoMiss。 */
+    const MANKO_MISS_TTL = MISS_TTL;
+    const MANKO_API_HOSTS = ['healertanker.com', 'alpharomeo.shop'];
+    const MANKO_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&()*+,./:;<=>?@[]^_`{|}~"';
+
+    function decodeMankoPayload(encoded) {
+        const bytes = [];
+        let acc = 0, bits = 0, pending = -1;
+        for (const ch of String(encoded || '')) {
+            const value = MANKO_ALPHABET.indexOf(ch);
+            if (value < 0) continue;
+            if (pending < 0) {
+                pending = value;
+            } else {
+                acc |= (pending + 91 * value) << bits;
+                bits += (8191 & (pending + 91 * value)) > 88 ? 13 : 14;
+                do {
+                    bytes.push(255 & acc);
+                    acc >>= 8;
+                    bits -= 8;
+                } while (bits > 7);
+                pending = -1;
+            }
+        }
+        if (pending > -1) bytes.push(255 & (acc | pending << bits));
+        return new TextDecoder().decode(new Uint8Array(bytes));
+    }
+
+    async function fetchMankoApi(path) {
+        let lastError = null;
+        for (const host of MANKO_API_HOSTS) {
+            try {
+                const r = await httpGet('https://' + host + '/' + path);
+                if (r.status < 200 || r.status >= 300) {
+                    lastError = new Error('HTTP ' + r.status);
+                    continue;
+                }
+                const outer = JSON.parse(r.text || '{}');
+                return JSON.parse(decodeMankoPayload(outer.data));
+            } catch (e) {
+                lastError = e;
+            }
+        }
+        throw lastError || new Error('Manko 请求失败');
+    }
+
+    function pickMankoChineseTitle(detail, slug) {
+        const names = Array.isArray(detail && detail.title_display_name) ? detail.title_display_name : [];
+        const zhName = names.find((x) => /^zh(?:-|$)/i.test(String(x && x.language || '')) && x.title);
+        const zhOverview = Array.isArray(detail && detail.discription)
+            ? detail.discription.find((x) => /^zh(?:-|$)/i.test(String(x && x.language || '')) && x.overview)
+            : null;
+        const title = String((zhName && zhName.title) || (zhOverview && zhOverview.overview) || '').trim();
+        if (!title || title.length > 240 || /just a moment|cloudflare|页面未找到/i.test(title)) return null;
+        // 详情 API 已按 _id 关联番号；仅拒绝明显的错误占位，不强制中文简介包含番号。
+        if (slug && title.toLowerCase() === slug.toLowerCase()) return null;
+        return title;
+    }
+
+    async function fetchMankoTitle(slug) {
+        const hit = cache[slug];
+        if (hit && hit.mankoMiss && Date.now() - hit.mankoMiss < MANKO_MISS_TTL) return null;
+        try {
+            const list = await fetchMankoApi('swx/movie/search?keyword=' + encodeURIComponent(slug) + '&size=24&page=1');
+            const rows = Array.isArray(list) ? list : (Array.isArray(list && list.data) ? list.data : []);
+            const row = rows.find((x) => String(x && (x.title || x.title_display_name && x.title_display_name[0] && x.title_display_name[0].title) || '').toLowerCase() === slug.toLowerCase()) || rows[0];
+            if (!row || !row._id) {
+                cache[slug] = Object.assign(cache[slug] || {}, { mankoMiss: Date.now() });
+                return null;
+            }
+            const detail = await fetchMankoApi('swx/movie/detail/' + encodeURIComponent(row._id));
+            const title = pickMankoChineseTitle(detail, slug);
+            if (!title) cache[slug] = Object.assign(cache[slug] || {}, { mankoMiss: Date.now() });
+            return title;
+        } catch (e) {
+            log('Manko 查询失败 ' + slug, e);
+            return null;
+        }
+    }
+
     /**
      * 批量解析：批量查 GetAV（并发 ≤2），命中的按来源优先级写缓存并即时回写页面。
      * 返回未命中的番号数组，交给下一层。
@@ -837,9 +1161,9 @@
         return missed;
     }
     const resolveViaGetav = (slugs) => resolveVia(slugs, fetchGetavTitle, 'getav');
-    const resolveViaJable = (slugs) => resolveVia(slugs, fetchJableTitle, 'jable');
+    const resolveViaManko = (slugs) => resolveVia(slugs, fetchMankoTitle, 'manko');
 
-    /* ---------------- GetAV 查询候选（含「来源升级」） ----------------
+    /* ---------------- 免费标题源查询候选（含「来源升级」） ----------------
      * GetAV 的收录是增长的：昨天 404 的番号今天可能有了精校中字。
      * 两类番号需要查 GetAV：
      * 1) 尚无中文标题的——常规查询；
@@ -849,12 +1173,22 @@
      * 频率天然有界：404 会写 24h 负缓存，升级候选按 3 天节奏复查。 */
     const UPGRADE_AFTER = 3 * 24 * 3600 * 1000;
 
+    function needMankoQuery(slugs) {
+        const now = Date.now();
+        return slugs.filter((s) => {
+            const hit = cache[s];
+            if (hit && (hit.zhSrc === 'getav' || hit.zhSrc === 'manko')) return false;
+            if (hit && hit.mankoMiss && now - hit.mankoMiss < MISS_TTL) return false;
+            return true;
+        });
+    }
+
     function needGetavQuery(slugs) {
         const now = Date.now();
         return slugs.filter((s) => {
             const hit = cache[s];
             if (!hit || !hit.zh) return true;                                  // 无中文：常规查询
-            if (hit.zhSrc !== 'llm') return false;                             // 已是精校/官方中文
+            if (hit.zhSrc !== 'llm') return false;                             // 已是 Manko/精校/官方中文
             if (hit.zhAt && now - hit.zhAt < UPGRADE_AFTER) return false;      // 译文还新鲜
             if (hit.getavMiss && now - hit.getavMiss < UPGRADE_AFTER) return false; // 近期确认未收录
             return true;                                                       // 旧机翻：尝试升级
@@ -1091,6 +1425,17 @@
                 out.push(c);
             });
         }
+        // Jable 详情页主标题是真站确认过的 .header-left > h4，且本身没有链接；
+        // 旧收集器只看列表卡片链接，导致普通 /videos/ 与 /s0/videos/ 详情标题
+        // 都不会进入缓存回写链。保留同页推荐卡片，同时把当前详情标题置于首位。
+        const detailSlug = jableDetailSlug();
+        const detailTitle = detailSlug ? document.querySelector('.header-left > h4') : null;
+        if (detailTitle) {
+            const text = detailTitle.textContent.trim();
+            if (text.toLowerCase().includes(detailSlug.toLowerCase())) {
+                out.unshift({ slug: detailSlug, anchor: detailTitle, box: null, isDetail: true, hidden: false });
+            }
+        }
         return out;
     }
 
@@ -1154,7 +1499,7 @@
         return cards;
     }
 
-    /** Jable 主流程：原标题就在当前页 DOM，无需抓镜像页，只需大模型翻译 */
+    /** Jable 主流程：原标题就在当前页 DOM，按 GetAV → Manko → 大模型补齐 */
     async function enhanceJableTitles() {
         if (running) {
             rerunAfter = true;
@@ -1166,16 +1511,20 @@
         // 先算好有没有网络工作要做：全部命中缓存时直接早退——
         // Observer 高频回调（我们自己改 DOM 也会触发）不能让按钮状态空闪
         const wantZh = needGetavQuery(slugs);
+        const wantManko = needMankoQuery(slugs);
         const needLlm = () => config.apiKey
             ? slugs.filter((s) => cache[s] && cache[s].ja && !cache[s].zh)
             : [];
-        if (!wantZh.length && !needLlm().length) return;
+        if (!wantManko.length && !wantZh.length && !needLlm().length) return;
         running = true;
         setButtonState('translating');
         try {
-            // 第 2 层：GetAV 精校中文（无需 Key，命中即显示；含旧机翻的来源升级重查）
+            // 第 2 层：GetAV 精校中文（无需 Key）
             if (wantZh.length) await resolveViaGetav(wantZh);
-            // 第 3 层：剩余日文原标题走大模型（需要 Key；GetAV 命中的已被 needLlm 重算排除）
+            // 第 3 层：Manko 中文资料（GetAV 未命中时补查）
+            const stillNeedManko = wantManko.filter((s) => !cache[s] || !cache[s].zh);
+            if (stillNeedManko.length) await resolveViaManko(stillNeedManko);
+            // Jable 当前页已经是本源，不能重复请求自己；剩余部分交给大模型
             const todo = needLlm();
             for (let i = 0; i < todo.length; i += 20) {
                 const chunk = todo.slice(i, i + 20);
@@ -1271,7 +1620,7 @@
         return cards;
     }
 
-    /** GetAV 主流程：本站中文直接入缓存；日文原标题走「缓存 → Jable → 大模型」（不查自己） */
+    /** GetAV 主流程：本站中文直接入缓存；日文原标题走「缓存 → Manko → 大模型」（不查自己） */
     async function enhanceGetavTitles() {
         if (running) {
             rerunAfter = true;
@@ -1281,16 +1630,17 @@
         if (!cards.length) return;
         const slugs = [...new Set(cards.map((c) => c.slug))];
         // 同样先算工作量再启动：Observer 高频回调不能让按钮状态空闪
+        const wantManko = needMankoQuery(slugs);
         const wantZh = slugs.filter((s) => !cache[s] || !cache[s].zh);
         const needLlm = () => config.apiKey
             ? slugs.filter((s) => cache[s] && cache[s].ja && !cache[s].zh)
             : [];
-        if (!wantZh.length && !needLlm().length) return;
+        if (!wantManko.length && !wantZh.length && !needLlm().length) return;
         running = true;
         setButtonState('translating');
         try {
-            // GetAV 上的日文原标题：先查 Jable 官方中文（无需 Key），再轮到大模型
-            if (wantZh.length) await resolveViaJable(wantZh);
+            // GetAV 上的日文原标题：先查 Manko，最后轮到大模型
+            if (wantManko.length) await resolveViaManko(wantManko);
             const todo = needLlm();
             for (let i = 0; i < todo.length; i += 20) {
                 const chunk = todo.slice(i, i + 20);
@@ -1363,7 +1713,7 @@
         return applied;
     }
 
-    /** 主流程：先取中文（GetAV / Jable），未收录的再抓日文交给大模型兜底 */
+    /** 主流程：先取中文（GetAV / Manko），未收录的再抓日文交给大模型兜底 */
     async function enhanceTitles() {
         if (!config.titlesEnabled) return;
         if (SITE === 'jable') return enhanceJableTitles();
@@ -1381,10 +1731,11 @@
         // 中文标题链：GetAV 精校中文免费、无需 Key，缺中文的番号就是有工作可做
         // （含「来源升级」：超过 3 天的 llm 旧译文会重查 GetAV，命中以精校替换机翻）
         const needZh = needGetavQuery(allSlugs);
+        const needManko = needMankoQuery(allSlugs);
         // 日文抓取（iframe + CF 验证，成本高）只服务大模型翻译：没填 Key 抓到也没人翻，
         // 直接跳过，只跑免费中文源
         const jaWanted = !!config.apiKey;
-        if ((!needJa.length || !jaWanted) && !needZh.length) return;
+        if ((!needJa.length || !jaWanted) && !needManko.length && !needZh.length) return;
 
         running = true;
         setButtonState('translating');
@@ -1405,13 +1756,13 @@
             }
         };
         try {
-            // 第 2 层：GetAV 精校中文源（免费；无需 Key；命中即缓存并显示）
+            // 第 2 层：GetAV 精校中文源
             if (needZh.length) await resolveViaGetav(needZh);
-            // 第 2.5 层：Jable 官方中文源——GetAV 未收录的新片常能在 Jable 找到官方繁中
-            const stillNeedZh = needZh.filter((s) => !cache[s] || !cache[s].zh);
-            if (stillNeedZh.length) await resolveViaJable(stillNeedZh);
-            // GetAV/Jable 命中的番号已有可靠中文，连日文原文都不再需要——
-            // 日文抓取和大模型只为「两个中文源都没收录」的番号兜底
+            // 第 3 层：Manko 中文资料源（GetAV 未命中时补查）
+            const stillNeedManko = needManko.filter((s) => !cache[s] || !cache[s].zh);
+            if (stillNeedManko.length) await resolveViaManko(stillNeedManko);
+            // 免费源命中的番号已有可靠中文，连日文原文都不再需要——
+            // 日文抓取和大模型只为免费源都没收录的番号兜底
             const needJa2 = needJa.filter((s) => !cache[s] || !cache[s].zh);
             if (needJa2.length && jaWanted) {
                 const isDetail = !!document.querySelector('h1') && !document.querySelector('.thumbnail');
@@ -1510,8 +1861,8 @@
             'padding:14px;border-radius:10px;' +
             'background:#1f2430;border:1px solid #3b7cd7;color:#d7dee9;font-size:13px;display:none;' +
             'box-shadow:0 4px 20px rgba(0,0,0,.6);';
-        // 面板分四组折叠（<details>）：默认只展开「大模型与 Key」，
-        // 其余按需展开——元素多，手机上一口气铺开会超屏
+        // 面板分四组折叠（<details>）：默认全部收缩，
+        // 用户按需展开，避免手机打开配置页时一口气铺满屏幕
         const secStyle = 'cursor:pointer;padding:7px 0;font-weight:600;color:#cbd5e1;';
         const boxStyle = 'padding:2px 0 4px';
         const inputStyle = 'width:100%;margin-top:2px;padding:5px;border-radius:6px;border:1px solid #4c566a;background:#2e3440;color:#eceff4';
@@ -1519,8 +1870,8 @@
         panel.innerHTML =
             '<div style="font-weight:600;margin-bottom:8px">' + ({ jable: 'Jable 标题增强设置', getav: 'GetAV 增强设置' }[SITE] || 'MissAV 综合增强设置') + '</div>' +
             '<button id="mve-save" style="width:100%;padding:6px;border:none;border-radius:6px;background:#3b7cd7;color:#fff;cursor:pointer">保存并应用</button>' +
-            '<div style="margin:6px 0 2px;font-size:11px;color:#8b93a5">中文标题：缓存 → GetAV 精校 → Jable 繁中 → 大模型兜底（前两级无需 Key）</div>' +
-            '<details open style="border-top:1px solid #2e3440;margin-top:4px">' +
+            '<div style="margin:6px 0 2px;font-size:11px;color:#8b93a5">中文标题：缓存 → GetAV 精校 → Manko → 大模型兜底（前三级无需 Key；不再抓取 Jable）</div>' +
+            '<details style="border-top:1px solid #2e3440;margin-top:4px">' +
             '<summary style="' + secStyle + '">大模型与 Key</summary>' +
             '<div style="' + boxStyle + '">' +
             '<label style="display:block;margin-bottom:2px">大模型服务<br><select id="mve-provider" style="' + inputStyle + '">' +
@@ -1543,6 +1894,7 @@
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-dedup" type="checkbox"> 启用翻页去重（刷新生效）</label>' +
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-grid" type="checkbox"> 启用片单网格化（刷新生效）</label>' +
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-preview" type="checkbox"> 预览独占：同时只播放一个预览视频（刷新生效）</label>' +
+            '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-getav-no-autoplay" type="checkbox"> 禁止视频详情自动播放（手动点击仍可播放）</label>' +
             '</div>' +
             '</details>' +
             '<details style="border-top:1px solid #2e3440">' +
@@ -1566,6 +1918,7 @@
             '<button id="mve-retry" style="flex:1;' + ghostBtn + '">重查未收录</button>' +
             '<button id="mve-diag" style="flex:1;' + ghostBtn + '">诊断</button>' +
             '</div>' +
+            '<button id="mve-getav-verify" style="width:100%;margin-top:8px;' + ghostBtn + '">打开 GetAV 验证页（研发版）</button>' +
             '<pre id="mve-diag-out" style="display:none;margin-top:6px;padding:8px;border-radius:6px;background:#12151d;color:#9db8dd;font-size:11px;white-space:pre-wrap;word-break:break-all;max-height:180px;overflow:auto"></pre>' +
             '</div>' +
             '</details>' +
@@ -1578,6 +1931,13 @@
                 const label = panel.querySelector(sel).closest('label');
                 if (label) label.style.display = 'none';
             });
+        }
+        if (SITE !== 'getav') {
+            const label = panel.querySelector('#mve-getav-no-autoplay').closest('label');
+            if (label) label.style.display = 'none';
+        } else {
+            const verify = panel.querySelector('#mve-getav-verify');
+            if (verify) verify.style.display = 'none';
         }
 
         // 切换服务商：更新 Key 申请提示；选「自定义」才展开地址/模型手填区
@@ -1603,10 +1963,12 @@
                 dedupEnabled: panel.querySelector('#mve-dedup').checked,
                 gridEnabled: panel.querySelector('#mve-grid').checked,
                 previewExclusive: panel.querySelector('#mve-preview').checked,
+                getavNoAutoplay: panel.querySelector('#mve-getav-no-autoplay').checked,
                 showButton: panel.querySelector('#mve-showbtn').checked,
             };
             btn.style.display = config.showButton ? '' : 'none';
             saveConfig(config);
+            applyGetavNoAutoplay();
             lastError = null;
             msg('已保存' + (!config.apiKey ? '（未填 Key：GetAV 精校 / Jable 中文照常使用，未收录的保持原标题）' : ''));
             togglePanel();
@@ -1625,7 +1987,8 @@
             importFile.value = ''; // 允许重复导入同一个文件
         });
         panel.querySelector('#mve-diag').addEventListener('click', runDiagnostics);
-        // 「重查未收录」：清掉 GetAV/Jable 的负缓存标记并立即重跑标题链。
+        panel.querySelector('#mve-getav-verify').addEventListener('click', openGetavVerifyPage);
+        // 「重查未收录」：清掉 GetAV/Jable/Manko 的负缓存标记并立即重跑标题链。
         // 适用场景：明知某站刚收录了新片（负缓存 24h 内），不想等自动过期
         panel.querySelector('#mve-retry').addEventListener('click', () => {
             let n = 0;
@@ -1634,6 +1997,7 @@
                 if (!c) return;
                 if (c.getavMiss) { delete c.getavMiss; n++; }
                 if (c.jableMiss) { delete c.jableMiss; n++; }
+                if (c.mankoMiss) { delete c.mankoMiss; n++; }
             });
             saveCache(cache);
             msg('已清除 ' + n + ' 条「未收录」标记，正在重新查询…');
@@ -1649,6 +2013,14 @@
         out.style.display = 'block';
         const lines = [];
         const add = (k, v) => { lines.push(k + '：' + v); out.textContent = lines.join('\n'); };
+        const diagnosticSlug = (() => {
+            try {
+                const card = collectCards().find((c) => c && c.slug && /\d/.test(c.slug));
+                return (card && card.slug) || 'jur-857';
+            } catch {
+                return 'jur-857';
+            }
+        })();
         const ver = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '?';
         add('脚本版本', ver + '（站点：' + SITE + '）');
         add('GM_xhr', typeof GM_xmlhttpRequest === 'function' ? '✓ 存在' : '✗ 不存在（GetAV 跨站查询无法工作）');
@@ -1665,20 +2037,21 @@
         try {
             const cardsNow = collectCards();
             const uniq = [...new Set(cardsNow.map((c) => c.slug))];
-            const src = { getav: 0, jable: 0, llm: 0 };
+            const src = { getav: 0, jable: 0, manko: 0, llm: 0 };
             uniq.forEach((s) => {
                 const h = cache[s];
                 if (h && h.zh) src[h.zhSrc && src[h.zhSrc] !== undefined ? h.zhSrc : 'llm']++;
             });
             add('页面卡片', cardsNow.length + ' 个标题链接 / ' + uniq.length + ' 个番号');
-            add('缓存中文', 'getav ' + src.getav + ' / jable ' + src.jable + ' / llm ' + src.llm);
+            add('缓存中文', 'getav ' + src.getav + ' / manko ' + src.manko + ' / jable ' + src.jable + ' / llm ' + src.llm);
         } catch (e) {
             add('页面卡片', '识别失败：' + (e && e.message));
         }
         const keys = Object.keys(cache);
         const zhN = keys.filter((k) => cache[k] && cache[k].zh).length;
         const missN = keys.filter((k) => cache[k] && cache[k].getavMiss).length;
-        add('缓存', keys.length + ' 条（含中文 ' + zhN + '，GetAV 负缓存 ' + missN + '）');
+        const mankoMissN = keys.filter((k) => cache[k] && cache[k].mankoMiss).length;
+        add('缓存', keys.length + ' 条（含中文 ' + zhN + '，GetAV 负缓存 ' + missN + '，Manko 负缓存 ' + mankoMissN + '）');
         if (SITE !== 'getav' && typeof GM_xmlhttpRequest === 'function') {
             add('GetAV 查询', '测试中…');
             try {
@@ -1688,7 +2061,27 @@
                     (t ? '，✓ 标题：' + t.slice(0, 40)
                        : '，但解析不到合规标题（异常页面，前 100 字：' + r.text.slice(0, 100).replace(/\s+/g, ' ') + '）');
             } catch (e) {
-                lines[lines.length - 1] = 'GetAV 查询：✗ 失败——' + e.message;
+                lines[lines.length - 1] = 'GetAV 查询：✗ 失败——' + e.message +
+                    '（研发版可点「打开 GetAV 验证页」，由手机顶层页面读取标题）';
+            }
+            out.textContent = lines.join('\n');
+        }
+        if (typeof GM_xmlhttpRequest === 'function') {
+            add('Manko 查询', '测试中（番号 ' + diagnosticSlug + '）…');
+            try {
+                const list = await fetchMankoApi('swx/movie/search?keyword=' + encodeURIComponent(diagnosticSlug) + '&size=24&page=1');
+                const rows = Array.isArray(list) ? list : (Array.isArray(list && list.data) ? list.data : []);
+                const row = rows.find((x) => String(x && x.title || '').toLowerCase() === diagnosticSlug.toLowerCase()) || rows[0];
+                if (!row || !row._id) {
+                    lines[lines.length - 1] = 'Manko 查询：搜索 HTTP 200，但未找到匹配番号';
+                } else {
+                    const detail = await fetchMankoApi('swx/movie/detail/' + encodeURIComponent(row._id));
+                    const title = pickMankoChineseTitle(detail, diagnosticSlug);
+                    lines[lines.length - 1] = 'Manko 查询：搜索/详情 HTTP 200' +
+                        (title ? '，✓ 中文资料：' + title.slice(0, 60) : '，但详情没有合规中文标题/简介');
+                }
+            } catch (e) {
+                lines[lines.length - 1] = 'Manko 查询：✗ 失败——' + e.message + '（可能是网络、后端域名或 @connect 授权限制）';
             }
             out.textContent = lines.join('\n');
         }
@@ -1712,16 +2105,6 @@
             }
             out.textContent = lines.join('\n');
             add('Jable 层状态', jableBlocked ? '本会话已停用（' + jableBlockReason + '）' : '正常');
-        }
-        if (SITE === 'missav') {
-            add('日文页抓取', '测试中…');
-            try {
-                const m = await fetchJaTitles(jaDetailUrl('jur-857'), true);
-                lines[lines.length - 1] = '日文页抓取：' + (m['jur-857'] ? '✓ ' + m['jur-857'].slice(0, 40) : '✗ 页面打开但无合规标题（可能被重定向）');
-            } catch (e) {
-                lines[lines.length - 1] = '日文页抓取：✗ ' + e.message;
-            }
-            out.textContent = lines.join('\n');
         }
         add('提示', '以上结果可截图发给作者排查');
     }
@@ -1808,6 +2191,7 @@
             panel.querySelector('#mve-dedup').checked = config.dedupEnabled;
             panel.querySelector('#mve-grid').checked = config.gridEnabled;
             panel.querySelector('#mve-preview').checked = config.previewExclusive;
+            panel.querySelector('#mve-getav-no-autoplay').checked = config.getavNoAutoplay;
             panel.querySelector('#mve-showbtn').checked = config.showButton;
             if (lastError) msg('上次出错：' + lastError);
             else msg(!config.apiKey ? '未填 API Key：只用 GetAV / Jable 免费中文源，未收录的保持原标题' : '');
@@ -1828,6 +2212,228 @@
      */
     function isGetavSubscriptionsPage() {
         return SITE === 'getav' && /\/profile\/subscriptions/.test(location.pathname);
+    }
+
+    /* 订阅标签保存在 URL 中：详情返回、整页重载、直接分享链接都能恢复。
+     * 用 replaceState 而不是 pushState，切换标签不会给浏览器返回键增加历史层级。 */
+    const GETAV_SUBSCRIPTION_TAB_LABELS = {
+        actors: '演员',
+        makers: '制作商',
+        labels: '发行商',
+        genres: '类型',
+        series: '系列',
+        directors: '导演',
+        codes: '番号',
+    };
+
+    function getavSubscriptionTabKey(button) {
+        const text = String(button && button.textContent || '').replace(/\s+/g, '');
+        return Object.keys(GETAV_SUBSCRIPTION_TAB_LABELS).find((key) =>
+            text.startsWith(GETAV_SUBSCRIPTION_TAB_LABELS[key])
+        ) || '';
+    }
+
+    function collectGetavSubscriptionTabButtons() {
+        if (!isGetavSubscriptionsPage()) return [];
+        return [...document.querySelectorAll('button,[role="tab"]')].filter((button) =>
+            !!getavSubscriptionTabKey(button)
+        );
+    }
+
+    function isGetavSubscriptionTabActive(button) {
+        return button.getAttribute('aria-selected') === 'true' ||
+            button.getAttribute('aria-pressed') === 'true' ||
+            button.getAttribute('data-state') === 'active' ||
+            String(button.className || '').includes('bg-white/[0.08]');
+    }
+
+    function saveGetavSubscriptionTab(key) {
+        if (!isGetavSubscriptionsPage() || !GETAV_SUBSCRIPTION_TAB_LABELS[key]) return;
+        const url = new URL(location.href);
+        if (key === 'actors') url.searchParams.delete('tab');
+        else url.searchParams.set('tab', key);
+        if (url.href !== location.href) history.replaceState(history.state, '', url.href);
+    }
+
+    function restoreGetavSubscriptionTab() {
+        if (!isGetavSubscriptionsPage()) return false;
+        const buttons = collectGetavSubscriptionTabButtons();
+        if (!buttons.length) return false;
+        const requested = new URL(location.href).searchParams.get('tab') || 'actors';
+        const key = GETAV_SUBSCRIPTION_TAB_LABELS[requested] ? requested : 'actors';
+        const active = buttons.find(isGetavSubscriptionTabActive);
+        if (active && getavSubscriptionTabKey(active) === key) return true;
+        const target = buttons.find((button) => getavSubscriptionTabKey(button) === key);
+        if (!target) return false;
+        target.click();
+        return true;
+    }
+
+    function initGetavSubscriptionTabTracking() {
+        document.addEventListener('click', (event) => {
+            if (!isGetavSubscriptionsPage()) return;
+            const target = event.target && event.target.closest ? event.target.closest('button,[role="tab"]') : null;
+            const key = getavSubscriptionTabKey(target);
+            if (!key) return;
+            // 捕获阶段先保存，随后无论 React 是否重渲染，返回位置都已记录。
+            saveGetavSubscriptionTab(key);
+            if (key === 'series') {
+                setTimeout(() => {
+                    makeGetavThreeColumns();
+                    enhanceGetavSubscriptionNames();
+                }, 350);
+            }
+        }, true);
+        const restore = () => setTimeout(() => {
+            if (!restoreGetavSubscriptionTab()) return;
+            makeGetavThreeColumns();
+            enhanceGetavSubscriptionNames();
+        }, 150);
+        window.addEventListener('popstate', restore);
+        window.addEventListener('pageshow', restore);
+        restore();
+    }
+
+    function collectGetavSubscriptionCards() {
+        if (!isGetavSubscriptionsPage()) return [];
+        const out = [];
+        const seen = new Set();
+        document.querySelectorAll('a[href], [data-href], [data-url]').forEach((anchor) => {
+            let id = '';
+            try {
+                const rawHref = anchor.href || anchor.getAttribute('data-href') || anchor.getAttribute('data-url') || '';
+                const url = new URL(rawHref, location.origin);
+                const path = url.pathname;
+                const match = path.match(/\/series\/([^/]+)\/?$/i);
+                id = match ? decodeURIComponent(match[1]).toLowerCase() : '';
+                if (!id && /\/series\/?$/i.test(path)) {
+                    id = String(url.searchParams.get('id') || url.searchParams.get('series') || url.searchParams.get('seriesId') || '').toLowerCase();
+                }
+            } catch { /* 忽略异常链接 */ }
+            if (!id) return;
+            const card = anchor.closest('div.flex.flex-col,article,li') || anchor.parentElement;
+            const name = anchor.querySelector('p.truncate,p,[class*="name" i]') ||
+                (card && card.querySelector('p.truncate,p,[class*="name" i],h3,h4')) || anchor;
+            if (seen.has(id)) return;
+            seen.add(id);
+            out.push({ id, anchor, name, hidden: card ? getComputedStyle(card).display === 'none' : false });
+        });
+        return out;
+    }
+
+    let getavSeriesRunning = false;
+    let getavSeriesRerun = false;
+
+    function applyGetavSeriesImage(card, image) {
+        if (!card || !card.anchor || !isGetavSeriesImageUsable(image)) return false;
+        const anchor = card.anchor;
+        let img = anchor.querySelector('img[data-mve-getav-series-image]');
+        if (!img) {
+            img = document.createElement('img');
+            img.dataset.mveGetavSeriesImage = '1';
+            img.className = 'mve-getav-series-image';
+            img.loading = 'lazy';
+            anchor.insertBefore(img, anchor.firstChild);
+        }
+        img.alt = card.name ? card.name.textContent.trim() : '系列封面';
+        if (img.getAttribute('src') !== image) img.setAttribute('src', image);
+        // 系列原卡片只有 film 图标占位；有封面后隐藏占位，避免上下两个圆圈。
+        const placeholder = anchor.querySelector(':scope > div.rounded-full');
+        if (placeholder) placeholder.style.setProperty('display', 'none', 'important');
+        return true;
+    }
+
+    function applyGetavSeriesCount(card, count) {
+        if (!card || !card.anchor || !Number.isInteger(count) || count < 0) return false;
+        const anchor = card.anchor;
+        // 原卡片第二行只有“系列”占位，直接复用来展示数量，不增加卡片高度。
+        let node = anchor.querySelector('[data-mve-getav-series-count]') || anchor.querySelector('p.truncate + p');
+        if (!node) {
+            node = document.createElement('p');
+            node.className = 'mve-getav-series-count';
+            const parent = card.name && card.name.parentElement ? card.name.parentElement : anchor;
+            parent.appendChild(node);
+        }
+        node.dataset.mveGetavSeriesCount = '1';
+        node.textContent = String(count) + ' 部影片';
+        return true;
+    }
+
+    async function enhanceGetavSubscriptionNames() {
+        if (!config.titlesEnabled || !isGetavSubscriptionsPage()) return;
+        if (getavSeriesRunning) {
+            getavSeriesRerun = true;
+            return;
+        }
+        const cards = collectGetavSubscriptionCards().filter((card) => !card.hidden);
+        if (!cards.length) return;
+        const pending = [];
+        const now = Date.now();
+        cards.forEach((card) => {
+            const key = getavSeriesCacheKey(card.id);
+            const hit = cache[key];
+            if (hit && hit.zh) {
+                if (card.name.textContent.trim() !== hit.zh) setTextSafe(card.name, hit.zh);
+                if (isGetavSeriesImageUsable(hit.image)) applyGetavSeriesImage(card, hit.image);
+                if (Number.isInteger(hit.count)) applyGetavSeriesCount(card, hit.count);
+            }
+
+            // 列表本身已是中文时先缓存标题，但不能因此跳过详情封面补抓。
+            const current = card.name.textContent.trim();
+            if (!hit || !hit.zh) {
+                if (classifyTitle(current) === 'cn') {
+                    cache[key] = Object.assign({}, hit || {}, {
+                        zh: current,
+                        imageChecked: false,
+                        zhSrc: 'getav-series-dom',
+                        updatedAt: now,
+                    });
+                }
+            }
+
+            const cached = cache[key];
+            const hasImage = cached && isGetavSeriesImageUsable(cached.image);
+            // 只有真正“查过且无图”才走负缓存；旧版误存的 Logo/通用图必须立即补查。
+            const imageMissFresh = cached && !cached.image && cached.imageChecked && cached.imageCheckedAt &&
+                now - cached.imageCheckedAt < GETAV_SERIES_IMAGE_MISS_TTL;
+            const hasCount = cached && Number.isInteger(cached.count) && cached.count >= 0;
+            const countMissFresh = cached && cached.countChecked && cached.countCheckedAt &&
+                now - cached.countCheckedAt < GETAV_SERIES_IMAGE_MISS_TTL;
+            if (cached && cached.zh && (hasImage || imageMissFresh) && (hasCount || countMissFresh)) return;
+            // 旧缓存没有数量，补查一次；无图或无数量结果只缓存 24 小时。
+            pending.push(card);
+        });
+        if (!pending.length) {
+            saveCache(cache);
+            return;
+        }
+        getavSeriesRunning = true;
+        try {
+            for (let i = 0; i < pending.length; i += 3) {
+                await Promise.all(pending.slice(i, i + 3).map(async (card) => {
+                    try {
+                        const key = getavSeriesCacheKey(card.id);
+                        const hit = cache[key];
+                        const meta = await fetchGetavSeriesMeta(card.id, hit && hit.zh);
+                        if (meta && document.contains(card.name)) {
+                            if (card.name.textContent.trim() !== meta.zh) setTextSafe(card.name, meta.zh);
+                            applyGetavSeriesImage(card, meta.image);
+                            if (Number.isInteger(meta.count)) applyGetavSeriesCount(card, meta.count);
+                        }
+                    } catch (e) {
+                        // 单张卡片的 DOM 已被 React 替换等情况，不应中断整批系列。
+                        log('GetAV 系列卡片回写失败 ' + card.id, e);
+                    }
+                }));
+                saveCache(cache);
+            }
+        } finally {
+            getavSeriesRunning = false;
+            if (getavSeriesRerun) {
+                getavSeriesRerun = false;
+                setTimeout(enhanceGetavSubscriptionNames, 300);
+            }
+        }
     }
 
     /** querySelectorAll 的补充：动态加载时新增节点本身可能也匹配选择器，需把 root 自身纳入 */
@@ -1863,6 +2469,13 @@
         // 订阅页样式常驻注入（只在 #getav-sub-grid 存在时生效）：
         // SPA 跳转到订阅页不会再走一遍 init，按路径条件注入会漏掉样式
         css += `
+        /* 触屏设备没有 hover，普通收藏列表的编辑按钮需要常显。 */
+        @media (hover: none), (pointer: coarse) {
+            li.relative.group > button.absolute.opacity-0 {
+                opacity: 1 !important;
+            }
+        }
+
         /* ============ 订阅页：网格 ============ */
         #getav-sub-grid {
             display: grid !important;
@@ -1935,6 +2548,20 @@
             text-align: center !important;
             text-decoration: none !important;
         }
+        /* 系列封面：保持原始比例完整显示，只缩小、不裁剪。 */
+        .mve-getav-series-image,
+        #getav-sub-grid > div > a.flex img[data-mve-getav-series-image] {
+            display: block !important;
+            width: 100% !important;
+            height: auto !important;
+            max-height: 240px !important;
+            margin: 0 auto !important;
+            border-radius: 10px !important;
+            object-fit: contain !important;
+            object-position: center !important;
+            border: 1px solid rgba(255,255,255,.10) !important;
+            background: rgba(0,0,0,.22) !important;
+        }
         /* 名字容器：显式撑满整行（不再依赖 flex 伸展，根治竖排问题） */
         #getav-sub-grid > div > a.flex > div.min-w-0 {
             width: 100% !important;
@@ -2005,6 +2632,70 @@
         }
         #getav-sub-grid > div > button:hover svg {
             transform: scale(1.12) rotate(-6deg) !important;
+        }
+
+        /* ============ 详情页演员卡片：简介 / 影片介绍 ============ */
+        .mve-getav-actor-tablist {
+            display: flex !important;
+            width: 100% !important;
+            margin: 0 0 16px !important;
+            border-bottom: 1px solid rgba(255,255,255,.10) !important;
+        }
+        .mve-getav-actor-tab {
+            position: relative !important;
+            display: inline-flex !important;
+            flex: 1 1 50% !important;
+            align-items: center !important;
+            justify-content: center !important;
+            min-width: 0 !important;
+            padding: 10px 8px !important;
+            border: 0 !important;
+            border-radius: 8px 8px 0 0 !important;
+            background: transparent !important;
+            color: rgba(255,255,255,.56) !important;
+            font: inherit !important;
+            font-size: 14px !important;
+            font-weight: 600 !important;
+            line-height: 1.4 !important;
+            cursor: pointer !important;
+            transition: color .18s ease, background .18s ease !important;
+        }
+        .mve-getav-actor-tab:hover {
+            color: #fda4af !important;
+            background: rgba(244,63,94,.06) !important;
+        }
+        .mve-getav-actor-tab[aria-selected="true"] {
+            color: #fb7185 !important;
+            background: rgba(244,63,94,.10) !important;
+        }
+        .mve-getav-actor-tab[aria-selected="true"]::after {
+            content: "";
+            position: absolute;
+            right: 12px;
+            bottom: -1px;
+            left: 12px;
+            height: 2px;
+            border-radius: 2px 2px 0 0;
+            background: #fb7185;
+        }
+        .mve-getav-actor-tab:focus-visible {
+            outline: 2px solid rgba(251,113,133,.78) !important;
+            outline-offset: -2px !important;
+        }
+        .mve-getav-actor-film-panel {
+            min-height: 36px;
+            padding: 0 2px 4px;
+            color: rgba(255,255,255,.72);
+            line-height: 1.7;
+        }
+        .mve-getav-actor-error { color: #fda4af; margin-bottom: 10px; }
+        .mve-getav-actor-retry {
+            padding: 7px 13px !important;
+            border: 1px solid rgba(251,113,133,.65) !important;
+            border-radius: 6px !important;
+            background: rgba(244,63,94,.08) !important;
+            color: #fda4af !important;
+            cursor: pointer !important;
         }
         `;
         const style = document.createElement('style');
@@ -2116,6 +2807,8 @@
     /** GetAV 界面增强入口（自带独立 Observer：增量扫描新增节点） */
     function initGetavUi() {
         injectGetavStyles();
+        initGetavListRecovery();
+        initGetavSubscriptionTabTracking();
         let timer = null;
         let pendingRoots = []; // 收集新增节点：只扫变化子树，避免每次变动都全文档强制同步布局
         const schedule = () => {
@@ -2128,12 +2821,21 @@
                     fillGetavFromTitle(root);
                     expandGetavTruncated(root);
                 }
+                // Next.js 客户端进入订阅页不触发 pageshow，这里也按 URL 恢复标签。
+                restoreGetavSubscriptionTab();
                 makeGetavThreeColumns();
+                ensureGetavActorTabs();
+                captureGetavListSnapshot();
+                enhanceGetavSubscriptionNames();
             }, 300);
         };
         fillGetavFromTitle(document);
         expandGetavTruncated(document);
         makeGetavThreeColumns();
+        initFilmIntroStyles();
+        ensureGetavActorTabs();
+        captureGetavListSnapshot();
+        enhanceGetavSubscriptionNames();
         new MutationObserver((muts) => {
             let hasAdded = false;
             for (const m of muts) {
@@ -2148,8 +2850,1002 @@
         window.addEventListener('load', schedule);
     }
 
+    /* ---------------- GetAV：返回列表页的页码/内容错位修复 ---------------- */
+
+    const getavListRecoveryState = { installed: false, reloadScheduled: false, pendingCheck: false, attempts: 0, timer: null };
+
+    function getavListRouteInfo() {
+        if (SITE !== 'getav') return null;
+        const path = location.pathname.replace(/^\/[a-z]{2}(?:-[a-z]{2})?(?=\/)/i, '') || '/';
+        // 影片播放页不是列表；演员、系列、片商等详情本身仍是分页作品列表。
+        if (/^\/videos\/[^/]+\/?$/i.test(path)) return null;
+        const params = new URLSearchParams(location.search);
+        const knownList = path === '/' || /^\/(?:new-releases|latest|hot|library|search|stars|series|makers|labels|genres|directors|codes|tags|categories)(?:\/[^/]+)?\/?$/i.test(path);
+        const profileList = /^\/profile\/(?:favorites|history|likes|subscriptions)\/?$/i.test(path);
+        // 所有显式带 page 的非播放页都按列表处理；常见首页即使没有 page 也先保存快照。
+        if (!knownList && !profileList && !params.has('page')) return null;
+        const sort = params.get('sort') || '';
+        const page = Math.max(1, Number.parseInt(params.get('page') || '1', 10) || 1);
+        const keyParams = new URLSearchParams(location.search);
+        keyParams.set('page', String(page));
+        keyParams.sort();
+        // 保留搜索词和筛选条件，避免不同查询共用同一页码的快照。
+        return { path: path.toLowerCase(), sort, page, key: location.origin + path.toLowerCase() + '?' + keyParams.toString() };
+    }
+
+    /** 实体首页只比较同类实体；实体详情和影片列表优先比较番号。 */
+    function getavVisibleListSignature() {
+        const mainAnchors = [...document.querySelectorAll('main a[href]')];
+        const anchors = mainAnchors.length ? mainAnchors : [...document.querySelectorAll('a[href]')];
+        const videos = [];
+        const entities = [];
+        anchors.forEach((anchor) => {
+            try {
+                const rawPath = new URL(anchor.href, location.origin).pathname;
+                const path = rawPath.replace(/^\/[a-z]{2}(?:-[a-z]{2})?(?=\/)/i, '');
+                const match = path.match(/^\/(videos|series|stars|makers|labels|genres|directors|codes|tags|categories)\/([^/]+)\/?$/i);
+                if (!match) return;
+                const kind = match[1].toLowerCase();
+                const slug = decodeURIComponent(match[2]).toLowerCase();
+                if (!slug) return;
+                // 保持影片签名格式与旧版一致，升级后不会制造一次多余刷新。
+                const identity = kind === 'videos' ? slug : kind + ':' + slug;
+                const target = kind === 'videos' ? videos : entities;
+                if (!target.includes(identity)) target.push(identity);
+            } catch { /* 忽略异常链接 */ }
+        });
+        const currentPath = String(location.pathname || '/').replace(/^\/[a-z]{2}(?:-[a-z]{2})?(?=\/)/i, '');
+        const entityRoot = currentPath.match(/^\/(series|stars|makers|labels|genres|directors|codes|tags|categories)\/?$/i);
+        // 系列卡片也可能包含代表作影片链接，实体首页不能误用这些链接作指纹。
+        const primary = entityRoot ? entities.filter((id) => id.startsWith(entityRoot[1].toLowerCase() + ':'))
+            : (videos.length ? videos : entities);
+        return primary.slice(0, 8).join('|');
+    }
+
+    function readGetavListSnapshot(key) {
+        try {
+            const raw = sessionStorage.getItem('mve-getav-list:' + key);
+            const snapshot = raw ? JSON.parse(raw) : null;
+            if (!snapshot || Date.now() - Number(snapshot.at || 0) > 30 * 60 * 1000) return null;
+            return snapshot;
+        } catch {
+            return null;
+        }
+    }
+
+    function captureGetavListSnapshot() {
+        const info = getavListRouteInfo();
+        if (!info || getavListRecoveryState.pendingCheck) return false;
+        const signature = getavVisibleListSignature();
+        if (!signature) return false;
+        try {
+            sessionStorage.setItem('mve-getav-list:' + info.key, JSON.stringify({
+                page: info.page, sort: info.sort, signature, at: Date.now(),
+            }));
+        } catch { /* 隐私模式/禁用存储时降级为无状态修复 */ }
+        return true;
+    }
+
+    function recoverGetavListAfterBack() {
+        const info = getavListRouteInfo();
+        if (getavListRecoveryState.reloadScheduled) return false;
+        if (!info) {
+            getavListRecoveryState.pendingCheck = false;
+            return false;
+        }
+        const signature = getavVisibleListSignature();
+        if (!signature) {
+            // 客户端路由可能尚未渲染列表，短暂等待；期间禁止 Observer 覆盖原快照。
+            if (getavListRecoveryState.pendingCheck && getavListRecoveryState.attempts < 4) {
+                getavListRecoveryState.attempts++;
+                getavListRecoveryState.timer = setTimeout(recoverGetavListAfterBack, 350);
+            } else {
+                getavListRecoveryState.pendingCheck = false;
+            }
+            return false;
+        }
+        getavListRecoveryState.pendingCheck = false;
+        getavListRecoveryState.attempts = 0;
+        const previous = readGetavListSnapshot(info.key);
+        if (previous && previous.page === info.page && previous.sort === info.sort && previous.signature !== signature) {
+            getavListRecoveryState.reloadScheduled = true;
+            log('GetAV 返回列表页检测到页码与内容错位，重新加载：', info.key);
+            setTimeout(() => location.reload(), 80);
+            return true;
+        }
+        captureGetavListSnapshot();
+        return false;
+    }
+
+    function scheduleGetavListRecovery() {
+        if (getavListRecoveryState.reloadScheduled) return;
+        clearTimeout(getavListRecoveryState.timer);
+        getavListRecoveryState.pendingCheck = true;
+        getavListRecoveryState.attempts = 0;
+        // Next.js 先改 URL、随后异步替换列表；延迟到列表 DOM 稳定后再校验。
+        getavListRecoveryState.timer = setTimeout(recoverGetavListAfterBack, 650);
+    }
+
+    function initGetavListRecovery() {
+        if (getavListRecoveryState.installed) return;
+        getavListRecoveryState.installed = true;
+        // 首次进入先校验已有 sessionStorage 快照；正常首屏没有快照，不会刷新。
+        recoverGetavListAfterBack();
+        window.addEventListener('popstate', scheduleGetavListRecovery);
+        window.addEventListener('pageshow', (event) => {
+            if (event.persisted) scheduleGetavListRecovery();
+        });
+    }
+
+    /* ---------------- GetAV：演员卡片内的简介 / 影片介绍 Tab ---------------- */
+
+    const getavActorTabsState = {
+        slug: '', card: null, originalChildren: [], originalDisplays: new Map(),
+        observer: null, loading: false, loaded: false, requestSeq: 0,
+    };
+
+    function getavDetailSlug() {
+        if (SITE !== 'getav') return '';
+        const match = location.pathname.match(/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?videos\/([^/]+)\/?$/i);
+        if (!match) return '';
+        try {
+            const slug = decodeURIComponent(match[1]).toLowerCase();
+            return /\d/.test(slug) ? slug : '';
+        } catch {
+            return '';
+        }
+    }
+
+    function isGetavActorProfileLink(anchor) {
+        try {
+            return /\/(?:stars?|actresses?|actors?|models?|performers?)\//i.test(
+                new URL(anchor.href, location.origin).pathname
+            );
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * 演员区没有可依赖的固定 id。优先以多语言“演员”标签和资料链接交叉定位；
+     * 若页面只剩卡片语义，则仅接受唯一的 section/article/card，歧义时宁可不挂载。
+     */
+    function findGetavActorCard() {
+        const links = [...document.querySelectorAll('a[href]')].filter(isGetavActorProfileLink);
+        if (!links.length) return null;
+        const actorLabel = /^(?:演员|演員|女优|女優|男優|明星|Cast|Stars?|Actresses?|Actors?|Performers?)\s*[:：]?$/i;
+        const labelled = new Set();
+        for (const link of links) {
+            let node = link.parentElement;
+            for (let depth = 0; node && depth < 7; depth++, node = node.parentElement) {
+                if (node.matches && node.matches('main,body,html')) break;
+                const labels = node.querySelectorAll ? node.querySelectorAll('h2,h3,h4,h5,h6,strong,b,span,p') : [];
+                if ([...labels].some((el) => actorLabel.test(el.textContent.trim()))) {
+                    labelled.add(node);
+                    break;
+                }
+            }
+        }
+        if (labelled.size === 1) return [...labelled][0];
+        if (labelled.size > 1) return null;
+
+        const semantic = new Set();
+        links.forEach((link) => {
+            const card = link.closest && link.closest('section,article,[class*="card" i],[class*="panel" i]');
+            if (card && !card.matches('main,body,html')) semantic.add(card);
+        });
+        return semantic.size === 1 ? [...semantic][0] : null;
+    }
+
+    function restoreGetavActorContent() {
+        getavActorTabsState.originalChildren.forEach((node) => {
+            const saved = getavActorTabsState.originalDisplays.get(node);
+            if (!node || !node.style || !saved) return;
+            if (saved.value) node.style.setProperty('display', saved.value, saved.priority);
+            else node.style.removeProperty('display');
+        });
+    }
+
+    function resetGetavActorTabsState() {
+        restoreGetavActorContent();
+        if (getavActorTabsState.observer) getavActorTabsState.observer.disconnect();
+        if (getavActorTabsState.card) {
+            const tabList = getavActorTabsState.card.querySelector('#mve-getav-actor-tabs');
+            const panel = getavActorTabsState.card.querySelector('#mve-getav-actor-film-panel');
+            if (tabList) tabList.remove();
+            if (panel) panel.remove();
+        }
+        getavActorTabsState.requestSeq++;
+        getavActorTabsState.slug = '';
+        getavActorTabsState.card = null;
+        getavActorTabsState.originalChildren = [];
+        getavActorTabsState.originalDisplays = new Map();
+        getavActorTabsState.observer = null;
+        getavActorTabsState.loading = false;
+        getavActorTabsState.loaded = false;
+    }
+
+    function renderGetavActorFilmError(panel, error, retry) {
+        panel.textContent = '';
+        const message = document.createElement('div');
+        message.className = 'mve-getav-actor-error';
+        message.textContent = '影片介绍读取失败：' + ((error && error.message) || error);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'mve-getav-actor-retry';
+        button.textContent = '重新加载';
+        button.addEventListener('click', retry);
+        panel.append(message, button);
+    }
+
+    function setGetavActorTab(name) {
+        const card = getavActorTabsState.card;
+        if (!card) return;
+        const showFilm = name === 'film';
+        getavActorTabsState.originalChildren.forEach((node) => {
+            if (!node || !node.style) return;
+            if (showFilm) node.style.setProperty('display', 'none', 'important');
+            else {
+                const saved = getavActorTabsState.originalDisplays.get(node);
+                if (saved && saved.value) node.style.setProperty('display', saved.value, saved.priority);
+                else node.style.removeProperty('display');
+            }
+        });
+        const profileTab = card.querySelector('[data-mve-getav-tab="profile"]');
+        const filmTab = card.querySelector('[data-mve-getav-tab="film"]');
+        const panel = card.querySelector('#mve-getav-actor-film-panel');
+        if (profileTab) profileTab.setAttribute('aria-selected', String(!showFilm));
+        if (filmTab) filmTab.setAttribute('aria-selected', String(showFilm));
+        if (panel) {
+            panel.hidden = !showFilm;
+            panel.style.setProperty('display', showFilm ? 'block' : 'none', 'important');
+        }
+        if (showFilm && panel && !getavActorTabsState.loaded && !getavActorTabsState.loading) {
+            loadGetavActorFilmIntro(panel, getavActorTabsState.slug);
+        }
+    }
+
+    async function loadGetavActorFilmIntro(panel, slug) {
+        if (!panel || getavActorTabsState.loading || getavActorTabsState.loaded) return;
+        const requestSeq = ++getavActorTabsState.requestSeq;
+        getavActorTabsState.loading = true;
+        if (getavActorTabsState.observer) getavActorTabsState.observer.disconnect();
+        panel.textContent = '正在读取影片介绍…';
+        try {
+            const data = await loadFilmIntro(slug);
+            if (requestSeq !== getavActorTabsState.requestSeq || slug !== getavActorTabsState.slug) return;
+            renderFilmIntro(panel, data);
+            getavActorTabsState.loaded = true;
+        } catch (error) {
+            if (requestSeq !== getavActorTabsState.requestSeq || slug !== getavActorTabsState.slug) return;
+            renderGetavActorFilmError(panel, error, () => loadGetavActorFilmIntro(panel, slug));
+        } finally {
+            if (requestSeq === getavActorTabsState.requestSeq) getavActorTabsState.loading = false;
+        }
+    }
+
+    function startGetavActorFilmPreload(card, panel, slug) {
+        if (typeof IntersectionObserver !== 'function') {
+            loadGetavActorFilmIntro(panel, slug);
+            return;
+        }
+        const observer = new IntersectionObserver((entries) => {
+            if (entries.some((entry) => entry.isIntersecting)) loadGetavActorFilmIntro(panel, slug);
+        }, { rootMargin: '300px 0px' });
+        observer.observe(card);
+        getavActorTabsState.observer = observer;
+    }
+
+    function ensureGetavActorTabs() {
+        const slug = getavDetailSlug();
+        if (!slug) {
+            if (getavActorTabsState.card) resetGetavActorTabsState();
+            return false;
+        }
+        const card = findGetavActorCard();
+        if (!card) return false;
+        const existing = card.querySelector('#mve-getav-actor-tabs');
+        if (getavActorTabsState.slug === slug && getavActorTabsState.card === card && existing) return true;
+        if (getavActorTabsState.card) resetGetavActorTabsState();
+        if (existing) existing.remove();
+        const stalePanel = card.querySelector('#mve-getav-actor-film-panel');
+        if (stalePanel) stalePanel.remove();
+
+        const originalChildren = [...card.children];
+        const originalDisplays = new Map(originalChildren.map((node) => [node, {
+            value: node.style.getPropertyValue('display'),
+            priority: node.style.getPropertyPriority('display'),
+        }]));
+        const tabList = document.createElement('div');
+        tabList.id = 'mve-getav-actor-tabs';
+        tabList.className = 'mve-getav-actor-tablist';
+        tabList.setAttribute('role', 'tablist');
+        tabList.setAttribute('aria-label', '演员资料');
+        const profileTab = document.createElement('button');
+        profileTab.type = 'button';
+        profileTab.className = 'mve-getav-actor-tab';
+        profileTab.textContent = '简介';
+        profileTab.dataset.mveGetavTab = 'profile';
+        profileTab.setAttribute('role', 'tab');
+        profileTab.setAttribute('aria-selected', 'true');
+        profileTab.setAttribute('aria-controls', 'mve-getav-actor-profile');
+        const filmTab = document.createElement('button');
+        filmTab.type = 'button';
+        filmTab.className = 'mve-getav-actor-tab';
+        filmTab.textContent = '影片介绍';
+        filmTab.dataset.mveGetavTab = 'film';
+        filmTab.setAttribute('role', 'tab');
+        filmTab.setAttribute('aria-selected', 'false');
+        filmTab.setAttribute('aria-controls', 'mve-getav-actor-film-panel');
+        tabList.append(profileTab, filmTab);
+
+        const panel = document.createElement('div');
+        panel.id = 'mve-getav-actor-film-panel';
+        panel.className = 'mve-getav-actor-film-panel';
+        panel.setAttribute('role', 'tabpanel');
+        panel.hidden = true;
+        panel.style.setProperty('display', 'none', 'important');
+        panel.textContent = '演员卡片接近视口时自动加载影片介绍…';
+        card.insertBefore(tabList, card.firstChild);
+        card.appendChild(panel);
+
+        getavActorTabsState.slug = slug;
+        getavActorTabsState.card = card;
+        getavActorTabsState.originalChildren = originalChildren;
+        getavActorTabsState.originalDisplays = originalDisplays;
+        getavActorTabsState.loading = false;
+        getavActorTabsState.loaded = false;
+        profileTab.addEventListener('click', () => setGetavActorTab('profile'));
+        filmTab.addEventListener('click', () => setGetavActorTab('film'));
+        startGetavActorFilmPreload(card, panel, slug);
+        return true;
+    }
+
     /* ================================================================
-     * 模块八 ui-titles：列表页标题完整显示（Jable / MissAV）
+     * 模块八 film-intro：MissAV 详情页「影片介绍」Tab
+     * 两个数据源，三站（MissAV / Jable / GetAV）共用同一套取数逻辑：
+     *   1) 主源 netflav.com（Next.js 直出 __NEXT_DATA__）：
+     *      GET /search?type=all&keyword=<番号> 按 code 精确匹配取 videoId，
+     *      再 GET /video?id=<videoId> 取 description 与 previewImages；
+     *   2) 兜底 7mmtv.sx：netflav 未收录（FC2 / 老番号）时按番号 POST 搜索，
+     *      中文详情优先、英文回退，从 .video-introduction-images-text 与
+     *      #fullvideo_showallcg 取文字和图片。
+     * 命中哪个用哪个，来源写在面板底部；点击 Tab（MissAV）或滚动临近（Jable / GetAV）前不发请求。
+     * 图片只限制宽度为容器宽度，保持原始比例，不裁剪、不拉伸。
+     * ================================================================ */
+
+    const filmIntroState = { installed: false, active: false, loading: false, cache: {} };
+
+    function missavDetailSlug() {
+        const slug = slugFromHref(location.href);
+        return slug && /\d/.test(slug) && document.querySelector('h1') ? slug : '';
+    }
+
+    /**
+     * 识别 MissAV 原生「详情」Tab。无语言前缀的页面可能显示日文「詳細」，
+     * 其他语言路由也会继续变化；优先读取 Alpine 的 video_details 状态绑定，
+     * 只有页面未暴露绑定时才退回多语言文字，避免功能依赖 /cn/ 路由。
+     */
+    function isFilmDetailsTab(el) {
+        if (!el || !el.getAttribute) return false;
+        const binding = ['@click', 'x-on:click', 'data-tab', 'data-target', 'data-bs-target', 'href', 'aria-controls']
+            .map((name) => el.getAttribute(name) || '')
+            .join(' ');
+        if (/video[_-]details/i.test(binding)) return true;
+        const text = el.textContent.trim().replace(/\s+/g, ' ');
+        return /^(?:详情(?:页|信息)?|詳情|詳細|Details?|세부 정보|Chi tiết|รายละเอียด|Détails|Dettagli|Detalles|Detalhes|Подробности)$/i.test(text);
+    }
+
+    const NETFLAV_ORIGIN = 'https://netflav.com';
+
+    /** 番号归一化：忽略大小写与分隔符差异，作为跨站匹配同一部片的主键 */
+    function normalizeFilmCode(value) {
+        return String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    }
+
+    /** netflav 是 Next.js 应用：整页状态以 __NEXT_DATA__ 直出，无需执行页面 JS 即可解析 */
+    function parseNetflavState(html) {
+        const match = /<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/i
+            .exec(String(html || ''));
+        if (!match) return null;
+        try {
+            return JSON.parse(match[1]);
+        } catch {
+            return null;
+        }
+    }
+
+    function netflavStatePath(state, keys) {
+        let node = state;
+        for (const key of keys) {
+            if (!node || typeof node !== 'object') return null;
+            node = node[key];
+        }
+        return node === undefined ? null : node;
+    }
+
+    /**
+     * 详情页只出标题，介绍正文要再进 /video 页，所以搜索只用「番号 → videoId」这一步。
+     * netflav 搜索是模糊匹配，必须按 code/uCode 归一化后精确比对，宁可返回空也不认错片。
+     */
+    async function searchNetflavVideoId(keyword) {
+        const url = NETFLAV_ORIGIN + '/search?type=all&keyword=' + encodeURIComponent(keyword);
+        const res = await httpGet(url);
+        if (res.status < 200 || res.status >= 300) throw new Error('netflav 搜索 HTTP ' + res.status);
+        const docs = netflavStatePath(parseNetflavState(res.text), ['props', 'initialState', 'search', 'docs']);
+        if (!Array.isArray(docs)) return '';
+        const key = normalizeFilmCode(keyword);
+        if (!key) return '';
+        const hit = docs.find((doc) => {
+            const code = normalizeFilmCode(doc && doc.code);
+            const uCode = normalizeFilmCode(doc && doc.uCode);
+            // 同一部片在库里可能存成「番号」「番号-C（中文字幕）」「番号-U（无码）」等多条记录
+            return code === key || uCode === key || uCode === key + 'c' || uCode === key + 'u';
+        });
+        return hit ? String(hit.videoId || '') : '';
+    }
+
+    function parseNetflavIntro(html, slug) {
+        const source = String(html || '');
+        const data = netflavStatePath(parseNetflavState(source), ['props', 'initialState', 'video', 'data']) || {};
+        const key = normalizeFilmCode(slug);
+        if (key && data.code && normalizeFilmCode(data.code) !== key) return null;
+        let text = String(data.description || '').trim();
+        const images = [];
+        const addImage = (url) => {
+            try {
+                const u = new URL(String(url || ''), NETFLAV_ORIGIN);
+                if (u.protocol === 'https:' && !images.includes(u.href)) images.push(u.href);
+            } catch { /* 忽略无效图片地址 */ }
+        };
+        (Array.isArray(data.previewImages) ? data.previewImages : []).forEach(addImage);
+        // __NEXT_DATA__ 缺失或结构变动时退回 DOM：详情页把简介放在 .videocoverheader_description
+        if (!text) {
+            const doc = new DOMParser().parseFromString(source, 'text/html');
+            const codeNode = doc.querySelector('.videocoverheader_code');
+            const codeText = codeNode ? codeNode.textContent : '';
+            if (key && !data.code && codeText && normalizeFilmCode(codeText) !== key) return null;
+            const textNode = doc.querySelector('.videocoverheader_description');
+            if (textNode) text = textNode.textContent.trim();
+        }
+        if (!text && !images.length) return null;
+        return { text, images };
+    }
+
+    async function fetchNetflavIntro(slug) {
+        // 版本后缀（-chinese-subtitle 等）不属于番号，查询前统一剥掉
+        const code = baseCodeFromSlug(slug) || slug;
+        const compact = normalizeFilmCode(code);
+        const videoId = await searchNetflavVideoId(code);
+        // 搜索对「ABC-123」和「ABC123」两种写法结果不同（前者命中、后者可能 0 条），换个写法再试一次
+        const matched = videoId || (compact && compact !== code ? await searchNetflavVideoId(compact) : '');
+        if (!matched) return null;
+        const detailUrl = NETFLAV_ORIGIN + '/video?id=' + encodeURIComponent(matched);
+        const detail = await httpGet(detailUrl);
+        if (detail.status < 200 || detail.status >= 300) throw new Error('netflav 详情 HTTP ' + detail.status);
+        const parsed = parseNetflavIntro(detail.text, code);
+        return parsed ? Object.assign(parsed, { url: detailUrl, source: 'netflav' }) : null;
+    }
+
+    /* ---------------- 兜底源 7mmtv：netflav 未收录时使用 ----------------
+     * 7mmtv 的详情页有中文/英文两套页面：先 POST 搜索中文详情，找不到或无介绍
+     * 时回退英文；文字和图片都从详情 HTML 解析。netflav 缺 FC2 / 老番号较多，
+     * 这里补齐覆盖率（部分番号只有图片没有文字，此时只展示图片）。
+     */
+
+    const SEVENMMTV_ORIGIN = 'https://7mmtv.sx';
+
+    function parse7mmtvIntro(html, slug) {
+        const doc = new DOMParser().parseFromString(html || '', 'text/html');
+        const heading = doc.querySelector('.fullvideo-title, h1');
+        const headingText = heading ? heading.textContent.trim() : '';
+        if (slug && headingText && headingText.toLowerCase().indexOf(slug.toLowerCase()) === -1) return null;
+        const textNode = doc.querySelector('.video-introduction-images-text');
+        const text = textNode ? textNode.textContent.trim() : '';
+        const images = [];
+        const addImage = (url) => {
+            try {
+                const u = new URL(String(url || ''), SEVENMMTV_ORIGIN);
+                if (u.protocol === 'https:' && !images.includes(u.href)) images.push(u.href);
+            } catch { /* 忽略无效图片地址 */ }
+        };
+        doc.querySelectorAll('#fullvideo_showallcg img').forEach((img) => {
+            addImage(img.getAttribute('data-src') || img.getAttribute('src'));
+        });
+        doc.querySelectorAll('script').forEach((script) => {
+            const source = script.textContent || '';
+            const re = /fullvideo_showallcg_arr\[\d+\]\s*=\s*['"]([^'"]+)['"]/g;
+            let match;
+            while ((match = re.exec(source))) addImage(match[1]);
+        });
+        if (!text && !images.length) return null;
+        return { text, images };
+    }
+
+    async function fetch7mmtvIntro(slug, lang) {
+        const prefix = lang === 'zh' ? 'zh' : 'en';
+        const searchUrl = SEVENMMTV_ORIGIN + '/' + prefix + '/searchform_search/all/index.html';
+        const body = 'op=search&search_keyword=' + encodeURIComponent(slug) + '&search_type=searchall';
+        const search = await httpPost(searchUrl, body);
+        if (search.status < 200 || search.status >= 300) throw new Error(prefix + ' 搜索 HTTP ' + search.status);
+        const searchDoc = new DOMParser().parseFromString(search.text || '', 'text/html');
+        const needle = slug.toLowerCase();
+        let detailUrl = '';
+        for (const anchor of searchDoc.querySelectorAll('a[href]')) {
+            try {
+                const u = new URL(anchor.href, SEVENMMTV_ORIGIN);
+                const last = decodeURIComponent(u.pathname.split('/').pop() || '').replace(/\.html$/i, '');
+                // 详情链接形如 /zh/chinese_content/55828/SONE-604.html，末段即番号
+                if (last.toLowerCase() === needle && /_content\//i.test(u.pathname)) {
+                    detailUrl = u.href;
+                    break;
+                }
+            } catch { /* 忽略异常链接 */ }
+        }
+        if (!detailUrl) return null;
+        const detail = await httpGet(detailUrl);
+        if (detail.status < 200 || detail.status >= 300) throw new Error(prefix + ' 详情 HTTP ' + detail.status);
+        const parsed = parse7mmtvIntro(detail.text, slug);
+        return parsed ? Object.assign(parsed, { lang: prefix, url: detailUrl, source: '7mmtv' }) : null;
+    }
+
+    async function fetch7mmtvFilmIntro(slug) {
+        let zhError = null;
+        try {
+            const zh = await fetch7mmtvIntro(slug, 'zh');
+            if (zh) return zh;
+        } catch (error) { zhError = error; }
+        try {
+            const en = await fetch7mmtvIntro(slug, 'en');
+            if (en) return en;
+        } catch (error) {
+            throw new Error('中文/英文详情均请求失败：' + errorText(error));
+        }
+        if (zhError) throw new Error('中文详情无影片介绍，英文详情也未找到对应影片');
+        return null;
+    }
+
+    function errorText(error) {
+        return (error && error.message) || String(error || '未知错误');
+    }
+
+    /**
+     * 先 netflav、未收录再走 7mmtv。两源都失败才抛错（界面显示重试），
+     * 只有「两源都明确没有这部片」才返回 null（界面显示未找到）。
+     */
+    async function fetchFilmIntro(slug) {
+        let netflavError = null;
+        try {
+            const hit = await fetchNetflavIntro(slug);
+            if (hit) return hit;
+        } catch (error) {
+            netflavError = error;
+        }
+        try {
+            const hit = await fetch7mmtvFilmIntro(slug);
+            if (hit) return hit;
+        } catch (error) {
+            throw new Error('netflav ' + (netflavError ? '请求失败（' + errorText(netflavError) + '）' : '未收录') +
+                '，7mmtv 请求失败（' + errorText(error) + '）');
+        }
+        if (netflavError) {
+            throw new Error('netflav 请求失败（' + errorText(netflavError) + '），7mmtv 未收录该番号');
+        }
+        return null;
+    }
+
+    async function loadFilmIntro(slug) {
+        if (filmIntroState.cache[slug]) return filmIntroState.cache[slug];
+        const data = await fetchFilmIntro(slug);
+        if (!data) return null;
+        return (filmIntroState.cache[slug] = data);
+    }
+
+    function renderFilmIntro(panel, data) {
+        panel.textContent = '';
+        if (!data) {
+            panel.textContent = 'netflav 与 7mmtv 均未找到对应的影片介绍。';
+            return;
+        }
+        if (data.text) {
+            const text = document.createElement('div');
+            text.className = 'mve-film-intro-text';
+            text.textContent = data.text;
+            panel.appendChild(text);
+        }
+        // 占位图/空内容时才提示；有文字或还有可用图片就不打扰
+        const insertNote = (message) => {
+            if (panel.querySelector('.mve-film-intro-note')) return;
+            const note = document.createElement('div');
+            note.className = 'mve-film-intro-note';
+            note.textContent = message;
+            panel.insertBefore(note, panel.querySelector('.mve-film-intro-source') || null);
+        };
+        const refreshNote = () => {
+            if (data.text || panel.querySelector('.mve-film-intro-images')) return;
+            insertNote(data.images.length
+                ? '该来源的影片介绍图片已失效，暂时无法显示。'
+                : '该来源没有提供影片介绍文字。');
+        };
+        if (data.images.length) {
+            const gallery = document.createElement('div');
+            gallery.className = 'mve-film-intro-images';
+            // 7mmtv 上不少老番号的 DMM 原图已下架，会 302 到 90×122 的 now_printing 占位图；
+            // 直接按原比例拉满内容区会变成一整块空白，所以加载后按像素尺寸把占位图剔除
+            const dropIfPlaceholder = (img) => {
+                if (!img.naturalWidth || img.naturalWidth >= 200) return;
+                img.remove();
+                if (!gallery.querySelector('img')) gallery.remove();
+            };
+            data.images.forEach((url) => {
+                const img = document.createElement('img');
+                img.src = url;
+                img.alt = '影片介绍图片';
+                img.loading = 'lazy';
+                img.addEventListener('load', () => {
+                    dropIfPlaceholder(img);
+                    refreshNote();
+                });
+                if (img.complete) dropIfPlaceholder(img);
+                gallery.appendChild(img);
+            });
+            panel.appendChild(gallery);
+        }
+        refreshNote();
+        if (data.url) {
+            const source = document.createElement('a');
+            source.href = data.url;
+            source.target = '_blank';
+            source.rel = 'noopener noreferrer';
+            source.className = 'mve-film-intro-source';
+            source.textContent = data.source === '7mmtv'
+                ? '来源：7mmtv.sx（' + (data.lang === 'zh' ? '中文' : '英文') + '详情）'
+                : '来源：netflav.com（影片详情）';
+            panel.appendChild(source);
+        }
+    }
+
+    function activateFilmIntroTab(tab, panel, tabList, contentRoot, detailPanel, detailRoot, detailState) {
+        filmIntroState.active = true;
+        try {
+            const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : null;
+            const pageDocument = pageWindow && pageWindow.document ? pageWindow.document : document;
+            const pageAlpine = pageWindow ? pageWindow.Alpine :
+                (typeof Alpine !== 'undefined' ? Alpine : null);
+            const liveRoot = [...pageDocument.querySelectorAll('[x-data]')].find((el) =>
+                (el.getAttribute('x-data') || '').indexOf('currentTab') !== -1
+            ) || detailRoot;
+            if (pageWindow && typeof pageWindow.eval === 'function') {
+                pageWindow.eval('(function(){var r=[].slice.call(document.querySelectorAll("[x-data]")).find(function(el){return (el.getAttribute("x-data")||"").indexOf("currentTab")!==-1;});if(r&&window.Alpine&&window.Alpine.closestDataStack){window.Alpine.closestDataStack(r)[0].currentTab="film_intro";}})()');
+            } else if (liveRoot && pageAlpine && typeof pageAlpine.evaluate === 'function') {
+                pageAlpine.evaluate(liveRoot, 'currentTab = "film_intro"');
+            } else if (detailState) {
+                detailState.currentTab = 'film_intro';
+            }
+        } catch { if (detailState) detailState.currentTab = 'film_intro'; }
+        tabList.querySelectorAll('a,button,[role="tab"]').forEach((el) => {
+            if (el !== tab) {
+                el.setAttribute('aria-selected', 'false');
+                el.classList.remove('active');
+            }
+        });
+        tab.setAttribute('aria-selected', 'true');
+        tab.classList.add('active');
+        const syncVisual = (active) => {
+            const detailsTab = [...tabList.querySelectorAll('a,button,[role="tab"]')].find((el) =>
+                el !== tab && isFilmDetailsTab(el)
+            );
+            if (detailsTab) {
+                detailsTab.classList.toggle('border-red-400', !active);
+                detailsTab.classList.toggle('text-red-400', !active);
+                detailsTab.classList.toggle('border-transparent', active);
+                detailsTab.classList.toggle('text-gray-500', active);
+            }
+            tab.classList.toggle('border-red-400', active);
+            tab.classList.toggle('text-red-400', active);
+            tab.classList.toggle('border-transparent', !active);
+            tab.classList.toggle('text-gray-500', !active);
+            panel.hidden = !active;
+            panel.style.setProperty('display', active ? 'block' : 'none', 'important');
+            if (detailPanel) {
+                detailPanel.hidden = active;
+                detailPanel.style.setProperty('display', active ? 'none' : '', 'important');
+            }
+        };
+        syncVisual(true);
+        // Alpine 可能在点击后回写样式；用户已切走时必须停止这些延迟校正。
+        [0, 50, 200, 500, 1000].forEach((ms) => setTimeout(() => {
+            if (filmIntroState.active) syncVisual(true);
+        }, ms));
+        contentRoot.querySelectorAll('.tab-pane, [role="tabpanel"]').forEach((pane) => {
+            if (pane !== panel) pane.classList.remove('active', 'show');
+            if (pane !== panel) pane.hidden = true;
+        });
+        if (detailPanel && detailPanel !== panel) {
+            detailPanel.hidden = true;
+            detailPanel.classList.remove('active', 'show');
+        }
+        panel.hidden = false;
+        panel.classList.add('active', 'show');
+        if (filmIntroState.loading) return;
+        const slug = missavDetailSlug();
+        if (!slug || filmIntroState.cache[slug]) {
+            if (slug) renderFilmIntro(panel, filmIntroState.cache[slug]);
+            return;
+        }
+        filmIntroState.loading = true;
+        panel.textContent = '正在读取影片介绍…';
+        loadFilmIntro(slug).then((data) => renderFilmIntro(panel, data)).catch((e) => {
+            panel.textContent = '影片介绍读取失败：' + ((e && e.message) || e);
+        }).finally(() => { filmIntroState.loading = false; });
+    }
+
+    function ensureFilmIntroTab() {
+        if (filmIntroState.installed || !missavDetailSlug()) return filmIntroState.installed;
+        const candidates = [...document.querySelectorAll('a,button,[role="tab"]')].filter(isFilmDetailsTab);
+        const original = candidates[0];
+        if (!original) return false;
+        const tabList = original.closest('[role="tablist"],ul,.nav-tabs,.tabs') || original.parentElement;
+        const targetRef = original.getAttribute('data-bs-target') || original.getAttribute('data-target') ||
+            (original.getAttribute('href') || '').split('?')[0];
+        let detailPanel = null;
+        if (targetRef && targetRef.charAt(0) === '#') {
+            try { detailPanel = document.querySelector(targetRef); } catch { /* 忽略无效选择器 */ }
+        }
+        if (!detailPanel) detailPanel = document.querySelector('[x-show*="video_details"]');
+        const detailRoot = [...document.querySelectorAll('[x-data]')].find((el) =>
+            (el.getAttribute('x-data') || '').indexOf('currentTab') !== -1
+        );
+        let detailState = null;
+        try {
+            const pageAlpine = typeof unsafeWindow !== 'undefined' ? unsafeWindow.Alpine :
+                (typeof Alpine !== 'undefined' ? Alpine : null);
+            if (detailRoot && pageAlpine && pageAlpine.closestDataStack) {
+                detailState = (pageAlpine.closestDataStack(detailRoot) || [])[0] || null;
+            }
+        } catch { /* Alpine 尚未完全初始化时仍可用 DOM 兜底 */ }
+        // MissAV 的详情页没有 .tab-content；介绍面板必须挂在原详情面板旁，
+        // 否则退到 body 末尾，点击后只能在页脚之后看到内容。
+        const contentRoot = (detailPanel && detailPanel.parentElement) || document.querySelector('.tab-content') ||
+            original.closest('section,main,article') || document.body;
+        const panel = document.createElement('div');
+        panel.id = 'mve-film-intro-panel';
+        panel.className = 'tab-pane mve-film-intro-panel';
+        panel.hidden = true;
+        const item = original.closest('li');
+        const tab = (item ? item.cloneNode(true) : original.cloneNode(true));
+        tab.querySelectorAll ? tab.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id')) : null;
+        tab.classList.remove('active', 'show');
+        const tabControl = tab.matches && tab.matches('a,button,[role="tab"]') ? tab : tab.querySelector('a,button,[role="tab"]');
+        if (!tabControl) return false;
+        tabControl.classList.remove('active', 'show');
+        ['data-toggle', 'data-bs-toggle', 'data-target', 'data-bs-target', 'aria-controls'].forEach((name) => tabControl.removeAttribute(name));
+        ['@click', 'x-on:click', ':class', 'x-bind:class', 'aria-current'].forEach((name) => tabControl.removeAttribute(name));
+        tabControl.classList.remove('border-red-400', 'text-red-400');
+        tabControl.classList.add('border-transparent', 'text-gray-500', 'hover:text-nord4', 'hover:border-gray-400');
+        tabControl.textContent = '影片介绍';
+        tabControl.classList.add('mve-film-intro-tab');
+        tabControl.setAttribute('href', '#mve-film-intro-panel');
+        tabControl.setAttribute('role', 'tab');
+        tabControl.setAttribute('aria-selected', 'false');
+        tabControl.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            activateFilmIntroTab(tabControl, panel, tabList, contentRoot, detailPanel, detailRoot, detailState);
+        });
+        tabList.appendChild(tab);
+        if (detailPanel && detailPanel.parentElement === contentRoot) {
+            detailPanel.insertAdjacentElement('afterend', panel);
+        } else {
+            contentRoot.appendChild(panel);
+        }
+        tabList.addEventListener('click', (event) => {
+            const clickedTab = event.target.closest('a,button,[role="tab"]');
+            if (!clickedTab || clickedTab === tab || clickedTab.closest('.mve-film-intro-tab')) return;
+            const isDetailsTab = isFilmDetailsTab(clickedTab);
+            filmIntroState.active = false;
+            panel.hidden = true;
+            panel.style.setProperty('display', 'none', 'important');
+            tab.setAttribute('aria-selected', 'false');
+            tab.classList.remove('border-red-400', 'text-red-400', 'active');
+            tab.classList.add('border-transparent', 'text-gray-500');
+            clickedTab.setAttribute('aria-selected', 'true');
+            if (isDetailsTab) {
+                if (detailPanel) detailPanel.hidden = false;
+                if (detailPanel) detailPanel.style.setProperty('display', '', 'important');
+                clickedTab.classList.add('border-red-400', 'text-red-400');
+                clickedTab.classList.remove('border-transparent', 'text-gray-500');
+            }
+        });
+        filmIntroState.installed = true;
+        return true;
+    }
+
+    function initFilmIntroTab() {
+        initFilmIntroStyles();
+        if (ensureFilmIntroTab()) return;
+        const observer = new MutationObserver(() => {
+            if (ensureFilmIntroTab()) observer.disconnect();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        setTimeout(() => observer.disconnect(), 12000);
+    }
+
+    function initFilmIntroStyles() {
+        injectStyleOnce('mve-film-intro-style',
+            '.mve-film-intro-panel{padding:12px 0;line-height:1.7;color:#b8babc;}' +
+            '.mve-film-intro-text{white-space:pre-wrap;margin-bottom:16px;}' +
+            '.mve-film-intro-images img{display:block;width:100%;height:auto;object-fit:contain;margin:0 auto 12px;}' +
+            '.mve-film-intro-note{margin-bottom:16px;font-size:13px;opacity:.72;}' +
+            '.mve-film-intro-source{display:block;margin-top:16px;font-size:12px;opacity:.75;}');
+    }
+
+    /* ---------------- Jable：标签与反馈框之间的影片介绍卡片 ---------------- */
+
+    const jableFilmIntroState = { installed: false, loading: false, observer: null };
+
+    function jableDetailSlug() {
+        if (SITE !== 'jable') return '';
+        // Jable 会把部分影片分流到 /s0/videos/...、/s1/videos/... 等路径。
+        const match = location.pathname.match(/^\/(?:s\d+\/)?videos\/([^/]+)\/?$/i);
+        if (!match) return '';
+        try {
+            const slug = decodeURIComponent(match[1]).toLowerCase();
+            return /\d/.test(slug) ? slug : '';
+        } catch {
+            return '';
+        }
+    }
+
+    /**
+     * Jable 的标签区没有稳定的 id。优先找「標籤 / 标签 / Tags」标题所在的
+     * 小容器；找不到标题时，退回到包含最多 /tags/ 链接的直接父容器。
+     */
+    function findJableTagsSection() {
+        const tagLinks = [...document.querySelectorAll('a[href]')].filter((a) => {
+            try { return /\/tags\//i.test(new URL(a.href, location.origin).pathname); }
+            catch { return false; }
+        });
+        if (!tagLinks.length) return null;
+
+        const labels = [...document.querySelectorAll('h2,h3,h4,h5,h6,strong,b,span')];
+        const label = labels.find((el) => /^(?:標籤|标签|Tags?)\s*[:：]?$/i.test(el.textContent.trim()));
+        if (label) {
+            let section = label.parentElement;
+            for (let depth = 0; section && depth < 4; depth++, section = section.parentElement) {
+                if (tagLinks.some((link) => section.contains(link))) return section;
+                if (section.matches('main,article,body')) break;
+            }
+        }
+
+        const groups = new Map();
+        tagLinks.forEach((link) => {
+            const parent = link.parentElement;
+            if (parent) groups.set(parent, (groups.get(parent) || 0) + 1);
+        });
+        let best = null;
+        let bestCount = 0;
+        groups.forEach((count, parent) => {
+            if (count > bestCount) { best = parent; bestCount = count; }
+        });
+        return best;
+    }
+
+    function findJableFeedbackBox() {
+        return document.querySelector(
+            '#comments,#comment,#disqus_thread,.comments,.comment-section,.comment-area,.feedback,' +
+            'iframe[src*="disqus"],iframe[src*="comment"],iframe[title*="comment" i]'
+        );
+    }
+
+    /** 把卡片放到标签之后；评论框已存在时，确保卡片处于其前面的同级分支。 */
+    function placeJableFilmIntroCard(card, tagsSection) {
+        const feedback = findJableFeedbackBox();
+        if (feedback && (tagsSection.compareDocumentPosition(feedback) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+            let feedbackBranch = feedback;
+            while (feedbackBranch.parentElement && !feedbackBranch.parentElement.contains(tagsSection)) {
+                feedbackBranch = feedbackBranch.parentElement;
+            }
+            const common = feedbackBranch.parentElement;
+            // 若最低公共容器已经是 body/html，说明命中了页面其他位置的泛用
+            // feedback 元素；此时宁可紧跟标签插入，避免卡片被抬到页脚前。
+            if (common && common.contains(tagsSection) && !common.matches('body,html')) {
+                common.insertBefore(card, feedbackBranch);
+                return true;
+            }
+        }
+        tagsSection.insertAdjacentElement('afterend', card);
+        return true;
+    }
+
+    function renderJableFilmIntroError(body, error, retry) {
+        body.textContent = '';
+        const message = document.createElement('div');
+        message.className = 'mve-jable-film-intro-error';
+        message.textContent = '影片介绍读取失败：' + ((error && error.message) || error);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'mve-jable-film-intro-retry';
+        button.textContent = '重新加载';
+        button.addEventListener('click', retry);
+        body.append(message, button);
+    }
+
+    function startJableFilmIntroLazyLoad(card, body, slug) {
+        let intersectionObserver = null;
+        const load = async () => {
+            if (jableFilmIntroState.loading) return;
+            jableFilmIntroState.loading = true;
+            if (intersectionObserver) intersectionObserver.disconnect();
+            body.textContent = '正在读取影片介绍…';
+            try {
+                const data = await loadFilmIntro(slug);
+                renderFilmIntro(body, data);
+            } catch (error) {
+                renderJableFilmIntroError(body, error, load);
+            } finally {
+                jableFilmIntroState.loading = false;
+            }
+        };
+        if (typeof IntersectionObserver !== 'function') {
+            load();
+            return;
+        }
+        intersectionObserver = new IntersectionObserver((entries) => {
+            if (entries.some((entry) => entry.isIntersecting)) load();
+        }, { rootMargin: '300px 0px' });
+        intersectionObserver.observe(card);
+    }
+
+    function ensureJableFilmIntroCard() {
+        if (jableFilmIntroState.installed) return true;
+        if (document.getElementById('mve-jable-film-intro')) {
+            jableFilmIntroState.installed = true;
+            return true;
+        }
+        const slug = jableDetailSlug();
+        if (!slug) return false;
+        const tagsSection = findJableTagsSection();
+        if (!tagsSection) return false;
+
+        const card = document.createElement('section');
+        card.id = 'mve-jable-film-intro';
+        card.className = 'mve-jable-film-intro';
+        const title = document.createElement('h5');
+        title.className = 'mve-jable-film-intro-title';
+        title.textContent = '影片介绍';
+        const body = document.createElement('div');
+        body.className = 'mve-jable-film-intro-body';
+        body.textContent = '滚动到此处时自动加载影片介绍…';
+        card.append(title, body);
+        placeJableFilmIntroCard(card, tagsSection);
+        startJableFilmIntroLazyLoad(card, body, slug);
+        jableFilmIntroState.installed = true;
+        return true;
+    }
+
+    function initJableFilmIntro() {
+        if (!jableDetailSlug()) return;
+        initFilmIntroStyles();
+        injectStyleOnce('mve-jable-film-intro-style',
+            '.mve-jable-film-intro{margin:24px 0;padding:16px;border:1px solid rgba(255,255,255,.12);' +
+            'border-radius:8px;background:rgba(18,18,18,.72);color:#d6d6d6;line-height:1.7;}' +
+            '.mve-jable-film-intro-title{margin:0 0 14px;color:#f2f2f2;font-size:18px;font-weight:600;}' +
+            '.mve-jable-film-intro-body{min-height:28px;}' +
+            '.mve-jable-film-intro-error{color:#f0a0a0;margin-bottom:10px;}' +
+            '.mve-jable-film-intro-retry{padding:6px 12px;border:1px solid #e05252;border-radius:4px;' +
+            'background:transparent;color:#f08080;cursor:pointer;}');
+        if (ensureJableFilmIntroCard()) return;
+        const observer = new MutationObserver(() => {
+            if (ensureJableFilmIntroCard()) observer.disconnect();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        jableFilmIntroState.observer = observer;
+        setTimeout(() => observer.disconnect(), 15000);
+    }
+
+    /* ================================================================
+     * 模块九 ui-titles：列表页标题完整显示（Jable / MissAV）
      * Jable 卡片标题 h6.title、MissAV 卡片标题 .my-2.truncate 都用
      * 单行省略截断，长标题只能看到一半。放开换行即可全量展示：
      * 两站列表容器分别是 flex-wrap / grid，同一排各列默认 stretch
@@ -2171,6 +3867,7 @@
         injectStyleOnce('mve-jable-full-title',
             'h6.title{white-space:normal !important;overflow:visible !important;' +
             'text-overflow:clip !important;overflow-wrap:break-word;}');
+        initJableFilmIntro();
     }
 
     function initMissavUi() {
@@ -2178,6 +3875,7 @@
         injectStyleOnce('mve-missav-full-title',
             '.my-2.truncate{white-space:normal !important;overflow:visible !important;' +
             'text-overflow:clip !important;overflow-wrap:break-word;}');
+        initFilmIntroTab();
     }
 
     /* ================================================================
@@ -2332,9 +4030,11 @@
             GM_registerMenuCommand(menuLabel, togglePanel);
         }
         // GetAV 是 React 应用：水合前任何 DOM 写入都会触发 #418 并被整棵重建，
-        // 因此设置入口、界面增强、标题链、Observer 全部等水合完成后再启动
+        // 因此设置入口、界面增强、标题链、Observer 全部等水合完成后再启动。
+        // 自动播放拦截已在 document-start 安装，这里在水合后才清理已有播放器状态。
         if (SITE === 'getav') {
             whenHydrated(() => {
+                safe('getav-no-autoplay-apply', applyGetavNoAutoplay);
                 safe('settings-ui', buildUI);
                 if (!btn) buildFallbackButton(); // 面板没建出来 → 放兜底按钮报告原因
                 safe('getav-ui', initGetavUi);
@@ -2359,6 +4059,9 @@
         scheduleTitleRuns();
         safe('observer', startObserver);
     }
+
+    // 此入口不依赖 body，也不写 DOM；必须在播放器开始加载前安装。
+    if (SITE === 'getav') safe('getav-no-autoplay', initGetavNoAutoplay);
 
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', init);
