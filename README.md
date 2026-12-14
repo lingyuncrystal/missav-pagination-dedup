@@ -119,7 +119,7 @@ https://jable.tv/*
 
 ## 版本
 
-当前版本：**4.1.0**，详见 [CHANGELOG](./CHANGELOG.md)。
+当前版本：**4.0.30-dev.45**（研发版；正式版为 4.1.1），详见 [CHANGELOG](./CHANGELOG.md)。
 
 ## 发布流程
 
