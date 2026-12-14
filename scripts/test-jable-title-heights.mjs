@@ -20,13 +20,18 @@ function assert(cond, msg) {
     console.log('ok', msg);
 }
 
-function title(group, natural) {
+function title({ stage = null, natural, cardCount = 0, first = true, initialMin = 0 }) {
     const box = { cls: 'video-img-box' };
+    const cards = Array.from({ length: cardCount }, (_, index) => index === 0 && first ? box : {});
+    if (cardCount && first) cards[0] = box;
+    const item = cardCount ? {
+        querySelectorAll: (sel) => sel === '.video-img-box' ? cards : [],
+    } : null;
     const el = {
         _natural: natural,
-        _forced: 0,
+        _forced: initialMin,
         style: {
-            props: {},
+            props: initialMin ? { 'min-height': initialMin + 'px' } : {},
             removeProperty(name) {
                 if (name === 'min-height') { delete this.props[name]; el._forced = 0; }
             },
@@ -39,7 +44,8 @@ function title(group, natural) {
         getBoundingClientRect: () => ({ height: el._forced || el._natural }),
         closest(sel) {
             if (sel === '.video-img-box') return box;
-            if (sel === '.owl-stage, .row') return group;
+            if (sel === '.owl-item') return item;
+            if (sel === '.owl-stage') return stage;
             return null;
         },
     };
@@ -47,26 +53,33 @@ function title(group, natural) {
 }
 
 {
-    const carousel = { name: 'owl-stage' };
-    const list = { name: 'row' };
+    const carousel = { name: 'owl-stage-a' };
+    const otherCarousel = { name: 'owl-stage-b' };
     const titles = [
-        title(carousel, 16.8), title(carousel, 50.4), title(carousel, 33.6), title(carousel, 67.2),
-        title(list, 16.8), title(list, 33.6),
+        title({ stage: carousel, natural: 16.8, cardCount: 2 }),
+        title({ stage: carousel, natural: 50.4, cardCount: 2, first: false }),
+        title({ stage: carousel, natural: 50.4, cardCount: 2 }),
+        title({ stage: carousel, natural: 33.6, cardCount: 2, first: false }),
+        title({ natural: 16.8, initialMin: 68 }),
+        title({ natural: 33.6, initialMin: 68 }),
+        title({ stage: carousel, natural: 16.8, cardCount: 1, initialMin: 68 }),
+        title({ stage: otherCarousel, natural: 67.2, cardCount: 2 }),
     ];
     const document = {
         body: { offsetHeight: 1 },
         querySelectorAll: () => titles,
     };
     const normalize = make(document);
+    const expected = ['51px', undefined, '51px', undefined, undefined, undefined, undefined, '68px'];
 
     normalize();
-    assert(titles.slice(0, 4).every((t) => t.style.props['min-height'] === '68px'),
-        '轮播内标题统一到同组最大自然高度（68px）');
-    assert(titles.slice(4).every((t) => t.style.props['min-height'] === '34px'),
-        '普通列表单独分组，不被轮播的长标题撑高');
+    assert(titles.every((t, i) => t.style.props['min-height'] === expected[i]),
+        '只统一多卡轮播第一张卡标题，普通列表和其余标题不保留 min-height');
+    assert(titles[7].style.props['min-height'] === '68px'
+        && titles[0].style.props['min-height'] === '51px',
+    '不同轮播容器独立计算最大自然高度');
 
     normalize();
-    assert(titles.slice(0, 4).every((t) => t.style.props['min-height'] === '68px')
-        && titles.slice(4).every((t) => t.style.props['min-height'] === '34px'),
-    '重复执行不会把上次 min-height 当自然高度越滚越大');
+    assert(titles.every((t, i) => t.style.props['min-height'] === expected[i]),
+        '重复执行不会把旧 min-height 当自然高度，也不会恢复普通列表空白');
 }

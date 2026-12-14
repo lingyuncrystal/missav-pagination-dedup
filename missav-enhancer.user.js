@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.30-dev.45
+// @version      4.0.30-dev.46
 // @description  三站（MissAV / Jable / GetAV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -3866,9 +3866,9 @@
 
     /**
      * 首页「最新更新」是 Owl 轮播，每个轮播项竖排两张卡；标题放开换行后，
-     * 第一行标题多占的行数会把同列第二张卡往下推，导致各列第二排图片错位。
-     * 按同一网格容器（轮播 / 普通 row）统计自然标题高度，统一 min-height：
-     * 短标题多留白、长标题仍完整显示，同排图片重新对齐。
+     * 第一张卡标题多占的行数会把同列第二张卡往下推，导致各列第二排图片错位。
+     * 只统一每个轮播项第一张卡的标题高度；第二张卡标题和普通 flex 列表
+     * 不需要补偿，强制 min-height 反而会让短标题下方出现多余空白。
      */
     let jableHeightTimer = 0;
     function scheduleJableTitleHeights() {
@@ -3878,17 +3878,24 @@
 
     function normalizeJableTitleHeights() {
         const titles = [...document.querySelectorAll('h6.title')].filter(
-            (t) => t.closest('.video-img-box') && t.getClientRects().length
+            (t) => t.closest('.video-img-box')
         );
-        if (!titles.length) return;
+        // 同时清除旧版本写在普通列表和轮播第二张卡上的值，避免升级后残留空白。
+        titles.forEach((t) => t.style.removeProperty('min-height'));
         const groups = new Map();
         titles.forEach((t) => {
-            const key = t.closest('.owl-stage, .row') || document.body;
-            if (!groups.has(key)) groups.set(key, []);
-            groups.get(key).push(t);
+            if (!t.getClientRects().length) return;
+            const box = t.closest('.video-img-box');
+            const item = t.closest('.owl-item');
+            const stage = t.closest('.owl-stage');
+            if (!item || !stage) return;
+            const cards = [...item.querySelectorAll('.video-img-box')];
+            // 只有竖排多卡轮播的第一张卡会影响下一张封面的纵向位置。
+            if (cards.length < 2 || cards[0] !== box) return;
+            if (!groups.has(stage)) groups.set(stage, []);
+            groups.get(stage).push(t);
         });
-        // 先撤掉上一次统一值，否则下次量到的是旧 min-height，会越滚越大
-        groups.forEach((list) => list.forEach((t) => t.style.removeProperty('min-height')));
+        if (!groups.size) return;
         void document.body.offsetHeight; // 强制同步布局，确保量到自然换行高度
         groups.forEach((list) => {
             const max = Math.max(...list.map((t) => Math.ceil(t.getBoundingClientRect().height)));
