@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.13
-// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员/制作商中文名、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名；除 123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示外，译文文字统一缩至原字号 0.75 倍。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
+// @version      4.0.31-dev.14
+// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，其他译文保留页面原字号。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
 // @icon         https://missav.ws/favicon.ico
@@ -132,7 +132,7 @@
 
     function setTextSafe(el, text, isTranslated) {
         if (!el) return false;
-        if (isTranslated) scaleTranslatedFont(el); // 仅中文译文按 0.75 倍缩放，幂等
+        if (isTranslated) restoreTranslatedFont(el); // 清理旧版缩放，译文保留站点原字号
         const kids = el.childNodes;
         if (kids.length === 1 && kids[0].nodeType === Node.TEXT_NODE) {
             if (kids[0].nodeValue !== text) kids[0].nodeValue = text;
@@ -163,16 +163,11 @@
         return false;
     }
 
-    /** 脚本写入的中文译文统一缩到原字号的 0.75 倍（所有站点、所有页面生效）。
-     *  用 computed 像素值 + !important 精确覆盖站点字号，dataset 标记保证重跑不叠加。 */
-    const TRANSLATED_FONT_SCALE = 0.75;
-    function scaleTranslatedFont(el) {
-        if (!el || !el.style || el.dataset.mveFontScaled) return;
-        let fs = 0;
-        try { fs = parseFloat(getComputedStyle(el).fontSize); } catch (e) { /* 非 DOM 环境跳过 */ }
-        if (!fs || !isFinite(fs)) return;
-        el.dataset.mveFontScaled = '1';
-        el.style.setProperty('font-size', (fs * TRANSLATED_FONT_SCALE).toFixed(2) + 'px', 'important');
+    /** 译文不再改字号；仅清除旧版脚本明确标记过的内联缩放，避免误删站点自己的样式。 */
+    function restoreTranslatedFont(el) {
+        if (!el || !el.style || !el.dataset || el.dataset.mveFontScaled !== '1') return;
+        el.style.removeProperty('font-size');
+        delete el.dataset.mveFontScaled;
     }
 
     /** 有限并发：大列表（如 123AV 女演员目录一页 24 个）不能一次性全发跨站请求 */
@@ -1900,8 +1895,7 @@
             // 只写中文：没有中文来源的番号保持原标题（不再有「日文原标题」模式）
             const want = hit && hit.zh;
             if (want && anchor.textContent.trim() !== want) {
-                // 123AV 卡片标题已在采集时统一为 15px / 1.4，不再随翻译结果缩放；
-                // 其他站点仍保持中文译文 0.75 倍规则。
+                // 123AV 卡片标题由采集期的响应式 CSS 控制；所有译文均不再改字号。
                 setTextSafe(anchor, want, SITE !== '123av');
                 applied++;
             }
@@ -4110,11 +4104,11 @@
     }
 
     /* ================================================================
-     * 模块十 123AV 详情增强：影片介绍 Tab + 演员/制作商中文名
+     * 模块十 123AV 详情增强：影片介绍 Tab + 演员中文名
      * 影片介绍与 MissAV 同款：取数复用模块八（netflav → 7mmtv），
      * 只在详情页的「详情」区块旁插入一枚 Tab，点击才发请求。
-     * 演员/制作商名按「缓存 → GetAV 免费反查 → 大模型（填了 Key）」
-     * 翻译；反查用罗马音 slug 搜 GetAV，按出现次数取最可能的中文名。
+     * 演员名按「缓存 → GetAV 免费反查 → 大模型（填了 Key）」翻译，
+     * 制作商、类别与标签保持站点原文。
      * ================================================================ */
 
     const film123avState = { installed: false, active: false, loading: false, observer: null };
@@ -4227,26 +4221,18 @@
         setTimeout(() => observer.disconnect(), 15000);
     }
 
-    /* ---------------- 123AV 演员/制作商中文名 ----------------
-     * GetAV 搜索结果 SSR HTML 里，演员链接是 <a href="/zh/stars/<id>">中文名</a>；
-     * 用 123AV 的罗马音 slug（hikaru-miyanishi → "hikaru miyanishi"）搜索，
-     * 再按出现次数取首位。制作商同样可用罗马音搜到「妄想族」等中文片商名。
+    /* ---------------- 123AV 演员中文名（制作商保持原文） ----------------
+     * 详情页优先从 GetAV 同番号影片页取得演员顺序，再逐位核对演员页性别与中文名；
+     * 只有女演员数量与当前详情 chip 数量一致才按顺序映射，避免男优混入造成错配。
+     * 其他演员页面及详情兜底仍走「123AV 日文原名 → GetAV 精确匹配 id → 中文名」。
      * 反查失败且填了 Key 时才交给大模型；无 Key / 无命中均保留原名。
      */
     const NAME_CACHE_KEY = 'nameCache';
     const NAME_MISS_TTL = 7 * 24 * 3600 * 1000;
     // 演员改用日文原名精确匹配：旧版罗马音频次缓存可能错配，须重验一次。
     const NAME_HIT_VERSION = 2;
-    // 制作商新增日文详情精确源与 S1 品牌别名：旧版负缓存不能挡住新版首次重试。
-    const NAME_MISS_VERSION = 4;
-    // 已人工核实的演员名可直接本地命中，避免手机端跨站反查失败时一直显示原文。
-    const ACTOR_NAME_ALIASES = {
-        'kaede-fua': '枫富爱',
-    };
-    // 无汉字原名的品牌不能靠“含汉字”过滤硬取；仅收录有可靠通行中文名的别名。
-    const MAKER_NAME_ALIASES = {
-        's1-number-one-style': '艾斯万（S1）',
-    };
+    // 详情新增 GetAV 影片级演员链，旧版负缓存不能挡住新版首次重试。
+    const NAME_MISS_VERSION = 5;
     let nameCache = {};
     try {
         const nameRaw = hasGM ? GM_getValue(NAME_CACHE_KEY, null) : localStorage.getItem('mve-namecache');
@@ -4261,20 +4247,18 @@
         } catch (e) { log('译名缓存保存失败', e); }
     }
 
-    /** 罗马音 slug → 搜索词：hikaru-miyanishi / sex-agentmousouzoku → "hikaru miyanishi" */
+    /** 罗马音 slug → 搜索词：hikaru-miyanishi → "hikaru miyanishi" */
     function nameSearchTerm(slug) {
         return String(slug || '').replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
     }
 
-    /** 从 GetAV 搜索结果 HTML 里按出现次数取最可能的中文名（必须是汉字，排除泛化词） */
-    function parseGetavName(html, kind) {
+    /** 从 GetAV 搜索结果 HTML 里按出现次数取最可能的演员中文名（必须是汉字）。 */
+    function parseGetavName(html) {
         if (!html) return null;
         const doc = new DOMParser().parseFromString(html, 'text/html');
-        const pattern = kind === 'maker' ? '\/zh\/makers\/' : '\/zh\/stars\/';
-        const re = new RegExp(pattern, 'i');
         const counts = new Map();
         doc.querySelectorAll('a[href]').forEach((a) => {
-            if (!re.test(a.getAttribute('href') || '')) return;
+            if (!/\/zh\/stars\//i.test(a.getAttribute('href') || '')) return;
             const text = (a.textContent || '').trim().replace(/\s+/g, ' ');
             if (!text || text.length > 40 || !HAN_RE.test(text)) return;
             counts.set(text, (counts.get(text) || 0) + 1);
@@ -4283,14 +4267,14 @@
         return ranked.length ? ranked[0][0] : null;
     }
 
-    async function fetchGetavName(slug, kind) {
+    async function fetchGetavName(slug) {
         const term = nameSearchTerm(slug);
         if (!term) return null;
         const url = 'https://getav.net/zh/search?q=' + encodeURIComponent(term);
         try {
             const res = await httpGet(url);
             if (res.status < 200 || res.status >= 300) return null;
-            return parseGetavName(res.text, kind);
+            return parseGetavName(res.text);
         } catch (e) {
             log('GetAV 译名反查失败 ' + term, e);
             return null;
@@ -4308,46 +4292,16 @@
         }
     }
 
-    /** 123AV 日文详情会把制作商写成「Sex Agent/妄想族」等原名，直接按同一 chip 链接精确提取。 */
-    function parse123avMakerName(html, slug) {
-        if (!html || !slug) return '';
-        const doc = new DOMParser().parseFromString(html, 'text/html');
-        const link = [...doc.querySelectorAll('.watch__info-row dd.chips a.chip[href]')].find((a) => {
-            const href = a.getAttribute('href') || '';
-            if (!/\/(?:makers?|studios?)\//i.test(href)) return false;
-            return (href.split('/').filter(Boolean).pop() || '').toLowerCase() === slug;
-        });
-        if (!link) return '';
-        // 只取含汉字的制作商部分，避免把 Sex Agent 这类英文品牌误当成中文译文。
-        const part = (link.textContent || '').split('/').map((s) => s.trim()).find((s) => s && HAN_RE.test(s));
-        return part || '';
-    }
-
-    async function fetch123avMakerName(slug) {
-        if (!is123avCnPage() || !slug) return '';
-        const raw = (location.pathname.split('/').filter(Boolean).pop() || '').toLowerCase();
-        if (!raw || !/\d/.test(raw)) return '';
-        try {
-            const res = await httpGet123avPage('https://123av.com/ja/v/' + encodeURIComponent(raw));
-            if (res.status < 200 || res.status >= 300) return '';
-            return parse123avMakerName(res.text, slug);
-        } catch (e) {
-            log('123AV 日文制作商名读取失败 ' + slug, e);
-            return '';
-        }
-    }
-
-    /** 填了 Key 才走：把未命中的原名批量译成简体中文 */
-    async function translateNamesBatch(names, kind) {
+    /** 填了 Key 才走：把未命中的演员原名批量译成简体中文。 */
+    async function translateNamesBatch(names) {
         if (!names.length || !config.apiKey) return [];
-        const role = kind === 'maker' ? '日本成人影片制作商/片商名' : '日本成人影片演员名';
         const messages = [
             {
                 role: 'system',
-                content: '你是日本成人影片资料翻译专家。把用户给出的' + role + '数组逐条翻译成简体中文。' +
-                    '规则：1) 有通行中文译名用通行译名（如 Hikaru Miyanishi→宫西光、Machi Ikuno→幾野真知、Mousouzoku→妄想族）；' +
+                content: '你是日本成人影片资料翻译专家。把用户给出的演员名数组逐条翻译成简体中文。' +
+                    '规则：1) 有通行中文译名用通行译名（如 Hikaru Miyanishi→宫西光、Machi Ikuno→幾野真知）；' +
                     '2) 没有通行译名时按日文读音自然音译，罗马音须还原为对应汉字；' +
-                    '3) 英文品牌名（如 Sex Agent）保留原文；4) 严格返回 JSON：{"translations": ["...", ...]}，顺序和数量与输入完全一致。',
+                    '3) 严格返回 JSON：{"translations": ["...", ...]}，顺序和数量与输入完全一致。',
             },
             { role: 'user', content: JSON.stringify(names) },
         ];
@@ -4377,48 +4331,43 @@
         if (!is123avCnPage() || !document.querySelector('h1.watch__title')) return;
         // 查询期间详情 DOM 被重建时不能静默丢任务，结束后用当前 DOM 再跑一轮。
         if (namesRunning) { namesRerun = true; return; }
-        // 演员/制作商 chip 都带 .chip，按 href 路径区分；类别/标签 chip 直接跳过。
+        // 只处理演员 chip；制作商、类别与标签始终保持站点原文。
         const chips = [...document.querySelectorAll('.watch__info-row dd.chips a.chip[href]')].filter((chip) => {
             const href = chip.getAttribute('href') || '';
-            return /\/(?:actresses?|actors?|stars?|makers?|studios?)\//i.test(href);
+            return /\/(?:actresses?|actors?|stars?)\//i.test(href);
         });
         if (!chips.length) return;
         const todo = [];
         chips.forEach((chip) => {
             const href = chip.getAttribute('href') || '';
-            const kind = /\/(?:makers?|studios?)\//i.test(href) ? 'maker' : 'actor';
             const slug = (href.split('/').filter(Boolean).pop() || '').toLowerCase();
             // 首次记录原名，后续重跑不能把译文当原名覆盖 title。
             const original = chip.dataset.mveOriginal || (chip.textContent || '').trim();
             if (original) chip.dataset.mveOriginal = original;
             if (!slug || !original) return;
-            const key = kind + ':' + slug;
+            const key = 'actor:' + slug;
             const hit = nameCache[key];
             if (hit && hit.zh && hit.hitVersion === NAME_HIT_VERSION) {
                 chip.textContent = hit.zh;
-                scaleTranslatedFont(chip);
+                restoreTranslatedFont(chip);
                 chip.title = original;
                 return;
             }
             if (hit && hit.miss && hit.missVersion === NAME_MISS_VERSION && Date.now() - hit.miss < NAME_MISS_TTL) return;
-            todo.push({ chip, kind, slug, original, key });
+            todo.push({ chip, slug, original, key });
         });
         if (!todo.length) return;
         namesRunning = true;
         try {
             const llmTodo = [];
-            // 每个名字查到就立即写回；演员和列表一样走日文原名精确匹配，避免罗马音同名片段错配。
+            // 同一次详情批处理只取一回 GetAV 影片页；数量或顺序无法可靠对应时逐项回退精确链。
+            const detailNames = await fetchGetavDetailActresses(todo.map((t) => t.slug));
+            // 每个名字查到就立即写回，不等待整批最慢请求结束。
             await Promise.all(todo.map(async (t) => {
-                let zh = '';
-                if (t.kind === 'maker') {
-                    zh = MAKER_NAME_ALIASES[t.slug] || await fetch123avMakerName(t.slug);
-                } else {
-                    zh = await fetchFollowedName(t.slug);
-                }
-                if (!zh && t.kind === 'maker') zh = await fetchGetavName(t.slug, t.kind);
+                const zh = detailNames.get(t.slug) || await fetchFollowedName(t.slug);
                 if (zh && zh !== t.original) {
                     t.chip.textContent = zh;
-                    scaleTranslatedFont(t.chip);
+                    restoreTranslatedFont(t.chip);
                     t.chip.title = t.original;
                     nameCache[t.key] = { zh, hitVersion: NAME_HIT_VERSION };
                     saveNameCache();
@@ -4427,13 +4376,13 @@
                 }
             }));
             if (llmTodo.length && config.apiKey) {
-                const zhArr = await translateNamesBatch(llmTodo.map((t) => nameSearchTerm(t.slug)), llmTodo[0].kind);
+                const zhArr = await translateNamesBatch(llmTodo.map((t) => nameSearchTerm(t.slug)));
                 let llmChanged = false;
                 llmTodo.forEach((t, i) => {
                     const zh = (zhArr[i] || '').trim();
                     if (!zh || zh === t.original) return;
                     t.chip.textContent = zh;
-                    scaleTranslatedFont(t.chip);
+                    restoreTranslatedFont(t.chip);
                     t.chip.title = t.original;
                     nameCache[t.key] = { zh, src: 'llm', hitVersion: NAME_HIT_VERSION };
                     llmChanged = true;
@@ -4498,18 +4447,70 @@
         return hits[0] || '';
     }
 
-    /** GetAV 中文演员页 h1 形如「凪光女优」，剥掉后缀 */
-    function parseGetavZhStarName(html) {
-        if (!html) return '';
+    /** GetAV 中文演员页 h1 形如「凪光女优」；性别用于详情混合演员列表的严格过滤。 */
+    function parseGetavZhStar(html) {
+        if (!html) return { name: '', female: false };
         const doc = new DOMParser().parseFromString(html, 'text/html');
         const h = doc.querySelector('h1');
-        const name = h ? (h.textContent || '').trim().replace(/(女优|男优)$/, '') : '';
-        return name && HAN_RE.test(name) ? name : '';
+        const raw = h ? (h.textContent || '').trim() : '';
+        const name = raw.replace(/(女优|女優|男优|男優)\s*$/, '').trim();
+        return {
+            name: name && HAN_RE.test(name) ? name : '',
+            female: /(女优|女優)\s*$/.test(raw),
+        };
+    }
+
+    function parseGetavZhStarName(html) {
+        return parseGetavZhStar(html).name;
+    }
+
+    /** 影片页可能重复输出同一演员链接；按 id 去重并保持站点原始顺序。 */
+    function parseGetavVideoStars(html) {
+        if (!html) return [];
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const seen = new Set();
+        const stars = [];
+        doc.querySelectorAll('a[href*="/zh/stars/"]').forEach((a) => {
+            const match = (a.getAttribute('href') || '').match(/\/zh\/stars\/(\d+)/i);
+            if (!match || seen.has(match[1])) return;
+            seen.add(match[1]);
+            stars.push({ id: match[1] });
+        });
+        return stars;
+    }
+
+    /** 详情演员优先只走 Alook 已确认可用的 GetAV 通道，避免依赖 123AV 同源请求。 */
+    async function fetchGetavDetailActresses(slugs) {
+        const mapped = new Map();
+        const expected = [...new Set(slugs.filter(Boolean))];
+        const code = film123avSlug();
+        if (!code || !expected.length) return mapped;
+        try {
+            const res = await httpGet('https://getav.net/zh/videos/' + encodeURIComponent(code));
+            if (res.status < 200 || res.status >= 300) return mapped;
+            const stars = parseGetavVideoStars(res.text);
+            const profiles = await mapWithLimit(stars, 3, async (star) => {
+                try {
+                    const profileRes = await httpGet('https://getav.net/zh/stars/' + star.id);
+                    if (profileRes.status < 200 || profileRes.status >= 300) return null;
+                    const profile = parseGetavZhStar(profileRes.text);
+                    return profile.name && profile.female ? profile : null;
+                } catch (e) {
+                    log('GetAV 详情演员资料读取失败 ' + star.id, e);
+                    return null;
+                }
+            });
+            const actresses = profiles.filter(Boolean);
+            // 数量不一致时宁可保留原名，也不能把男优或相邻演员错配到当前 chip。
+            if (actresses.length !== expected.length) return mapped;
+            actresses.forEach((profile, i) => mapped.set(expected[i], profile.name));
+        } catch (e) {
+            log('GetAV 详情演员列表读取失败 ' + code, e);
+        }
+        return mapped;
     }
 
     async function fetchFollowedName(slug) {
-        const alias = ACTOR_NAME_ALIASES[slug];
-        if (alias) return alias;
         let ja = '';
         try {
             const res = await httpGet123avPage('https://123av.com/ja/actresses/' + encodeURIComponent(slug));
@@ -4531,7 +4532,7 @@
             }
         }
         // 没取到日文原名时退回罗马音频次法（与详情页同款）
-        return fetchGetavName(slug, 'actor');
+        return fetchGetavName(slug);
     }
 
     let nameLinksRunning = false;
@@ -4559,7 +4560,7 @@
                     const hit = nameCache[key];
                     if (hit && hit.zh && hit.hitVersion === NAME_HIT_VERSION) {
                         node.textContent = hit.zh;
-                        scaleTranslatedFont(node);
+                        restoreTranslatedFont(node);
                         node.title = original;
                         return;
                     }
@@ -4573,7 +4574,7 @@
                     const zh = await fetchFollowedName(t.slug);
                     if (zh && zh !== t.original) {
                         t.node.textContent = zh;
-                        scaleTranslatedFont(t.node);
+                        restoreTranslatedFont(t.node);
                         t.node.title = t.original;
                         nameCache[t.key] = { zh, hitVersion: NAME_HIT_VERSION };
                         saveNameCache();
@@ -4583,13 +4584,13 @@
                     return zh || null;
                 });
                 if (llmTodo.length && config.apiKey) {
-                    const zhArr = await translateNamesBatch(llmTodo.map((t) => t.original), 'actor');
+                    const zhArr = await translateNamesBatch(llmTodo.map((t) => t.original));
                     let llmChanged = false;
                     llmTodo.forEach((t, i) => {
                         const zh = (zhArr[i] || '').trim();
                         if (!zh || zh === t.original) return;
                         t.node.textContent = zh;
-                        scaleTranslatedFont(t.node);
+                        restoreTranslatedFont(t.node);
                         t.node.title = t.original;
                         nameCache[t.key] = { zh, src: 'llm', hitVersion: NAME_HIT_VERSION };
                         llmChanged = true;

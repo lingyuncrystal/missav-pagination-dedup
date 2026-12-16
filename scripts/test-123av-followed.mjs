@@ -72,7 +72,7 @@ assert(parseGetavJaStarId(jaSearchHtml, ['凪ヒカル', '凪ひかる']) === '9
     '按日文原名精确匹配演员（不会被频次更高但名字不同的人冒领）');
 assert(parseGetavJaStarId(jaSearchHtml, ['存在しない']) === '', '无精确匹配时不返回任何 id');
 
-const zhStarSnippet = extractFunction('    function parseGetavZhStarName(html)', '    async function fetchFollowedName(slug)');
+const zhStarSnippet = extractFunction('    function parseGetavZhStar(html)', '    /** 影片页可能重复输出同一演员链接');
 const parseGetavZhStarName = new Function('DOMParser', 'HAN_RE', `${zhStarSnippet}; return parseGetavZhStarName;`)(
     DOMParserStub, /[一-鿿]/);
 assert(parseGetavZhStarName('<h1>凪光女优</h1>') === '凪光', '剥掉 GetAV 中文演员页 h1 的女优后缀');
@@ -89,10 +89,10 @@ function makeFetch(log) {
         return { status: 404, text: '' };
     };
     return new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
-        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'ACTOR_NAME_ALIASES', 'httpGet123avPage',
+        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage',
         `${fetchSnippet}; return fetchFollowedName;`)(
         get, log, parse123avJaName, jaNameVariants, parseGetavJaStarId, parseGetavZhStarName,
-        async () => '兜底罗马音名', encodeURIComponent, { 'kaede-fua': '枫富爱' }, get);
+        async () => '兜底罗马音名', encodeURIComponent, get);
 }
 assert(await makeFetch(() => {})('nagi-hikaru') === '凪光',
     '日文名经 GetAV 日文搜索精确定位后取回中文名');
@@ -108,12 +108,12 @@ const kaedeGet = async (url) => {
     return { status: 404, text: '' };
 };
 const fetchKaede = new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
-    'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'ACTOR_NAME_ALIASES', 'httpGet123avPage',
+    'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage',
     `${fetchSnippet}; return fetchFollowedName;`)(
     kaedeGet, () => {}, parse123avJaName, jaNameVariants, parseGetavJaStarId, parseGetavZhStarName,
-    async () => null, encodeURIComponent, { 'kaede-fua': '枫富爱' }, kaedeGet);
-assert(await fetchKaede('kaede-fua') === '枫富爱' && kaedeRequests === 0,
-    'SNOS-494 演员使用已核实的本地别名枫富爱，手机端无需跨站请求');
+    async () => null, encodeURIComponent, kaedeGet);
+assert(await fetchKaede('kaede-fua') === '枫富爱' && kaedeRequests > 0,
+    'Kaede Fua 也走通用日文原名精确链，不依赖个别本地别名');
 
 /* ---------------- 列表替换：缓存命中、原文保留、负缓存 ---------------- */
 
@@ -139,7 +139,7 @@ function makeStubs(pathname, nodes, cache, saved) {
         scaled, concurrency,
         args: [
             '123av', { pathname }, { querySelectorAll: () => [...nodes], querySelector: () => nodes[0] || null },
-            cache, 1000, 4,
+            cache, 1000, 5,
             async (slug) => ({ 'honjo-bell': '本庄铃', 'kaede-fua': '枫富爱' }[slug] || null),
             async () => [], { apiKey: '' }, () => saved.push('save'),
             (el) => scaled.push(el),
@@ -158,7 +158,7 @@ async function runEnhance(nodes, cache, which = 'enhance123avFollowedActresses',
     const stubs = makeStubs(pathname, nodes, cache, saved);
     const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL', 'NAME_MISS_VERSION',
         'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
-        'scaleTranslatedFont', 'mapWithLimit', 'NAME_HIT_VERSION',
+        'restoreTranslatedFont', 'mapWithLimit', 'NAME_HIT_VERSION',
         `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${cnGuardSnippet} ${helperSnippet} ${enhanceSnippet}; return ${which};`)(...stubs.args);
     await fn();
     return { saved, scaled: stubs.scaled, concurrency: stubs.concurrency };
@@ -183,7 +183,7 @@ const cache = {};
 const { saved, scaled, concurrency } = await runEnhance([freshNode, missNode], cache);
 assert(freshNode.textContent === '本庄铃' && freshNode.title === 'Honjo Bell' && saved.length >= 1,
     '未命中时反查并写缓存');
-assert(scaled.includes(freshNode), '译文写回后调用字号缩放');
+assert(scaled.includes(freshNode), '译文写回后调用旧版字号清理');
 assert(concurrency.length === 1 && concurrency[0].limit === 3 && concurrency[0].n === 2,
     '批量反查走有限并发池（上限 3）');
 assert(cache['actor:nagi-hikaru'] && cache['actor:nagi-hikaru'].miss && !missNode.title,
@@ -204,7 +204,7 @@ progressiveStubs.args[11] = async (items, limit, fn) => {
     return out;
 };
 const progressiveFn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL', 'NAME_MISS_VERSION',
-    'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache', 'scaleTranslatedFont', 'mapWithLimit', 'NAME_HIT_VERSION',
+    'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache', 'restoreTranslatedFont', 'mapWithLimit', 'NAME_HIT_VERSION',
     `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${cnGuardSnippet} ${helperSnippet} ${enhanceSnippet}; return enhance123avFollowedActresses;`)(...progressiveStubs.args);
 await progressiveFn();
 assert(progressiveNodes[0].textContent === '本庄铃' && secondTextAfterFirst === 'Nagi Hikaru',
@@ -229,7 +229,7 @@ queueStubs.args[11] = async (items, limit, fn) => {
     return out;
 };
 queueFn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL', 'NAME_MISS_VERSION',
-    'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache', 'scaleTranslatedFont', 'mapWithLimit', 'NAME_HIT_VERSION',
+    'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache', 'restoreTranslatedFont', 'mapWithLimit', 'NAME_HIT_VERSION',
     `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${cnGuardSnippet} ${helperSnippet} ${enhanceSnippet}; return enhance123avFollowedActresses;`)(...queueStubs.args);
 await queueFn();
 assert(queueSecond.textContent === '天马唯' && queueSecond.title === 'Yui Tenma',
@@ -271,7 +271,7 @@ async function runHero(pathname, cache, heroNode) {
     const stubs = makeStubs(pathname, [heroNode], cache, saved);
     const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL', 'NAME_MISS_VERSION',
         'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
-        'scaleTranslatedFont', 'mapWithLimit', 'NAME_HIT_VERSION',
+        'restoreTranslatedFont', 'mapWithLimit', 'NAME_HIT_VERSION',
         `let lastError = null; let safe = () => {}; ${cnGuardSnippet} ${helperSnippet} ${heroSnippet}; return enhance123avActressHero;`)(...stubs.args);
     await fn();
     return saved;
@@ -317,7 +317,7 @@ async function runDirectory(pathname, nodes, cache) {
     const stubs = makeStubs(pathname, nodes, cache, saved);
     const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL', 'NAME_MISS_VERSION',
         'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
-        'scaleTranslatedFont', 'mapWithLimit', 'NAME_HIT_VERSION',
+        'restoreTranslatedFont', 'mapWithLimit', 'NAME_HIT_VERSION',
         `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${cnGuardSnippet} ${helperSnippet} ${dirSnippet}; return enhance123avActressDirectory;`)(...stubs.args);
     await fn();
     return { saved, scaled: stubs.scaled, concurrency: stubs.concurrency };
@@ -338,24 +338,31 @@ const dirOtherLanguage = makeNode('/tw/actresses/yui-hatano', 'Yui Hatano');
 await runDirectory('/tw/actresses', [dirOtherLanguage], { 'actor:yui-hatano': { zh: '波多野结衣', hitVersion: 2 } });
 assert(dirOtherLanguage.textContent === 'Yui Hatano', '其他语言目录页不触发译名');
 
-/* ---------------- 译文文字字号缩放 0.75 倍 ---------------- */
+/* ---------------- 译文保留原字号，只清理旧版缩放 ---------------- */
 
-assert(source.includes('const TRANSLATED_FONT_SCALE = 0.75;'), '统一缩放系数为 0.75');
-const scaleSnippet = extractFunction('    function scaleTranslatedFont(el)', '    /** 有限并发');
-const fontScale = new Function('getComputedStyle', 'TRANSLATED_FONT_SCALE',
-    `${scaleSnippet}; return scaleTranslatedFont;`)(() => ({ fontSize: '15px' }), 0.75);
-const fsNode = { dataset: {}, style: { setProperty: (k, v, p) => { fsNode.style[k] = v; fsNode.style.priority = p; } } };
-fontScale(fsNode);
-assert(fsNode.style['font-size'] === '11.25px' && fsNode.style.priority === 'important' &&
-    fsNode.dataset.mveFontScaled === '1',
-    '15px 译文缩到 11.25px，带 !important 覆盖站点样式');
-fontScale(fsNode);
-assert(fsNode.style['font-size'] === '11.25px', '重跑不重复缩放（幂等）');
-assert(source.includes('if (isTranslated) scaleTranslatedFont(el)') &&
+assert(!source.includes('TRANSLATED_FONT_SCALE') && !source.includes('scaleTranslatedFont'),
+    '脚本不再包含译文缩放系数或旧缩放函数');
+const restoreSnippet = extractFunction('    function restoreTranslatedFont(el)', '    /** 有限并发');
+const restoreFont = new Function(`${restoreSnippet}; return restoreTranslatedFont;`)();
+const removed = [];
+const fsNode = {
+    dataset: { mveFontScaled: '1' },
+    style: { removeProperty: (key) => removed.push(key), setProperty: () => { throw new Error('不应再写入字号'); } },
+};
+restoreFont(fsNode);
+assert(removed.length === 1 && removed[0] === 'font-size' && !fsNode.dataset.mveFontScaled,
+    '旧版标记节点只移除内联字号和缩放标记，不写入新字号');
+const originalStyleNode = {
+    dataset: {},
+    style: { removeProperty: () => { throw new Error('不应删除站点原样式'); } },
+};
+restoreFont(originalStyleNode);
+assert(!originalStyleNode.dataset.mveFontScaled, '没有旧版脚本标记的站点内联字号保持不动');
+assert(source.includes('if (isTranslated) restoreTranslatedFont(el)') &&
     source.includes("setTextSafe(anchor, want, SITE !== '123av')"),
-    '其他站标题译文写回时缩放；123AV 标题按 GetAV 响应式字号 / 1.4 行高，补全原文不受影响');
-assert(source.includes('scaleTranslatedFont(t.node);') && source.includes('scaleTranslatedFont(chip);'),
-    '译名链路各写回点均缩放');
+    '译文写回只清理旧缩放；123AV 标题继续按响应式字号与 1.4 行高显示');
+assert(source.includes('restoreTranslatedFont(t.node);') && source.includes('restoreTranslatedFont(chip);'),
+    '演员译名各写回点均清理旧版缩放，不再调整字号');
 
 const limitSnippet = extractFunction('    async function mapWithLimit(items, limit, fn)', '    /**\n     * MissAV 给带字幕');
 const mapWithLimit = new Function(`${limitSnippet}; return mapWithLimit;`)();
@@ -368,4 +375,4 @@ const result = await mapWithLimit([1, 2, 3, 4, 5, 6, 7], 3, async (n) => {
 assert(JSON.stringify(result) === JSON.stringify([2, 4, 6, 8, 10, 12, 14]) && peak === 3,
     '有限并发池最多同时 3 个任务且保持结果顺序');
 
-console.log('123AV 我的女演员、目录、页脚、演员专页译名与字号缩放单测全部通过');
+console.log('123AV 我的女演员、目录、页脚、演员专页译名与原字号保留单测全部通过');
