@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.0.31-dev.1] - 2026-12-16
+
+- **新增 123AV 标题适配**（`123av.com` / `123av.me`）：列表 `.card__link`、首页轮播 `.featured__link`、详情 `h1.watch__title`、相关侧栏 `.vside__title` 统一纳入中文标题链（缓存 → GetAV 精校 → Manko → 大模型）；`/tw` 的站点机翻繁中不作为权威中文来源入缓存，日文原文从 `/ja` 页按番号抓取，仅在填了 API Key 且免费源未收录时使用。
+- **番号后缀规范化**：`baseCodeFromSlug()` 增加 `-Uncensored-Leaked`，123AV 常见带后缀 URL 统一还原成标准番号，避免 GetAV / Manko / 跨站缓存按错误番号查询；带后缀的原始路径单独记忆，日文页抓取仍走站点真实 URL。
+- **标题完整显示**：放开 `.card__title` / `.featured__title` 单行省略，长标题换行展示，样式只作用于 123AV。
+- **面板与菜单**：新增「123AV 标题增强设置」标题；四站共用缓存与配置。新增 `scripts/test-123av-titles.mjs`（29 项），`node --check` 与全部单测通过；真站列表/详情/首页注入回归见发布记录。
+
 ## [4.0.30-dev.46] - 2026-12-14
 
 - **修复普通列表短标题下方多余空白**：`normalizeJableTitleHeights()` 不再对 `/latest-updates/` 等普通 `.row` 列表统一 `min-height`，并清除旧逻辑遗留的内联高度。

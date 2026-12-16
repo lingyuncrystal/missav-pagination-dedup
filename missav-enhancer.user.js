@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.30-dev.46
-// @description  三站（MissAV / Jable / GetAV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
+// @version      4.0.31-dev.1
+// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV 标题修正与完整显示。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
 // @icon         https://missav.ws/favicon.ico
@@ -22,6 +22,10 @@
 // @match        *://*.getav.top/*
 // @match        *://getav.me/*
 // @match        *://*.getav.me/*
+// @match        https://123av.com/*
+// @match        https://www.123av.com/*
+// @match        https://123av.me/*
+// @match        https://www.123av.me/*
 // MissAV 经常更换域名后缀，用 @include 正则兜底所有 missav.<TLD> 变体
 // （正则要求 missav. 后紧跟纯字母 TLD 和 /，不会被 missav.evil.com 这类域名欺骗）
 // @include      /^https?:\/\/([^/]*\.)?missav\.[a-z]{2,}\//
@@ -61,9 +65,10 @@
 
     const LOG_PREFIX = '[MissAV 综合增强]';
 
-    /** 站点识别：rescue/grid/dedup/preview 是 MissAV 专属，getav-ui 是 GetAV 专属；titles 与设置面板三站共用 */
+    /** 站点识别：rescue/grid/dedup/preview 是 MissAV 专属，getav-ui 是 GetAV 专属；titles 与设置面板四站共用 */
     const SITE = /(^|\.)jable\.tv$/i.test(location.hostname) ? 'jable'
         : /(^|\.)getav\.(?:net|co|live|top|me)$/i.test(location.hostname) ? 'getav'
+        : /(^|\.)123av\.(?:com|me)$/i.test(location.hostname) ? '123av'
         : 'missav';
 
     /** 统一日志（用 warn 级别，普通控制台过滤 info 时仍可见） */
@@ -153,7 +158,9 @@
      * Jable / GetAV 各自解析出 slug 后也复用这一个剥离规则。
      */
     function baseCodeFromSlug(raw) {
-        return String(raw || '').replace(/-(chinese-subtitle|english-subtitle|uncensored-leak|uncensored)$/i, '');
+        // 123AV 常用 -Uncensored-Leaked 后缀（如 mida-903-uncensored-leaked），
+        // 不剥掉会让 GetAV / Manko / 跨站缓存全部按错误番号查询
+        return String(raw || '').replace(/-(chinese-subtitle|english-subtitle|uncensored-leaked|uncensored-leak|uncensored)$/i, '');
     }
 
     /** 从链接（或当前 URL）提取番号 slug：路径末段小写并去掉版本后缀，如 madv-646 */
@@ -1667,9 +1674,146 @@
         }
     }
 
+    /* ---------------- 123AV：标题修正 + 完整显示 ----------------
+     * 站点事实（2026-12-16 实测）：Laravel + Alpine.js，语言路径 /en /ja /tw /ko，
+     * 视频详情 /<lang>/v/<番号>。列表卡片标题是 a.card__link（内层 h3.card__title），
+     * 首页轮播是 a.featured__link（内层 h2.featured__title），详情主标题 h1.watch__title，
+     * 相关影片侧栏是 a.vside（内层 span.vside__title，站点用 line-clamp 截两行）。
+     * 站点自带多语言机翻：/ja 是日文原标题（大模型兜底用），/tw 是繁中机翻——质量不稳，
+     * 绝不作为中文来源入缓存，避免污染 MissAV / Jable / GetAV 共用缓存。
+     */
+    function collect123avCards() {
+        const out = [];
+        document.querySelectorAll('a.card__link[href*="/v/"], a.featured__link[href*="/v/"], a.vside[href*="/v/"]').forEach((anchor) => {
+            const href = anchor.getAttribute('href') || '';
+            let rawSlug = '';
+            try {
+                rawSlug = (new URL(href, location.origin).pathname.split('/').filter(Boolean).pop() || '').toLowerCase();
+            } catch {}
+            const slug = slugFromHref(href);
+            if (!slug || !/\d/.test(slug)) return;
+            // 写内层标题元素而不是 <a>：保留卡片上的 Alpine 绑定结构
+            const titleEl = anchor.querySelector('.vside__title, h2, h3') || anchor;
+            out.push({ slug, rawSlug, anchor: titleEl, hidden: false });
+        });
+        const h1 = document.querySelector('h1.watch__title');
+        const pageSlug = slugFromHref(location.href);
+        const pageRaw = (location.pathname.split('/').filter(Boolean).pop() || '').toLowerCase();
+        if (h1 && pageSlug && pageRaw && h1.textContent.toUpperCase().indexOf(pageSlug.toUpperCase()) !== -1) {
+            out.unshift({ slug: pageSlug, rawSlug: pageRaw, anchor: h1, isDetail: true, hidden: false });
+        }
+        return out;
+    }
+
+    /** 无需网络的 DOM 处理：记住带后缀的原始路径；只在日文页记载 ja 原文 */
+    function process123avDom() {
+        const cards = collect123avCards();
+        let changed = false;
+        cards.forEach(({ slug, rawSlug, anchor, isDetail }) => {
+            const hit = cache[slug] || {};
+            // 缓存键统一用标准番号，但抓 /ja 原文时要用站点真实路径（可能带 -Uncensored-Leaked）。
+            // 详情页路径优先：同页相关推荐常见同番号的「有碼版」，不能让它覆盖当前详情的原始路径。
+            if (rawSlug && (isDetail || !hit.raw_slug) && hit.raw_slug !== rawSlug) {
+                hit.raw_slug = rawSlug;
+                changed = true;
+            }
+            cache[slug] = hit;
+            if (hit.zh) return; // DOM 可能已被脚本替换，不再据它判定语言
+            const orig = anchor.textContent.trim();
+            if (KANA_RE.test(orig) && !hit.ja) {
+                hit.ja = orig;
+                changed = true;
+            }
+        });
+        if (changed) saveCache(cache);
+        applyCached(cards);
+        return cards;
+    }
+
+    /** 从 123AV 日文详情页解析原始标题；番号不吻合的页面（跳转/404）拒绝入库 */
+    function parse123avJaTitle(html, slug) {
+        if (!html) return null;
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const h1 = doc.querySelector('h1.watch__title');
+        if (!h1) return null;
+        const t = h1.textContent.trim();
+        if (!t || t.toUpperCase().indexOf(slug.toUpperCase()) === -1) return null;
+        return t;
+    }
+
+    async function fetch123avJaTitle(slug) {
+        const raw = (cache[slug] && cache[slug].raw_slug) || slug;
+        const url = location.origin + '/ja/v/' + encodeURIComponent(raw);
+        try {
+            const r = await httpGet(url);
+            if (r.status < 200 || r.status >= 300) return null;
+            return parse123avJaTitle(r.text, slug);
+        } catch (e) {
+            log('123AV 日文页查询失败 ' + slug, e);
+            return null;
+        }
+    }
+
+    /** 123AV 主流程：免费中文链照常；缺中文且填了 Key 才抓 /ja 原文交给大模型 */
+    async function enhance123avTitles() {
+        if (running) {
+            rerunAfter = true;
+            return;
+        }
+        const cards = process123avDom();
+        if (!cards.length) return;
+        const slugs = [...new Set(cards.map((c) => c.slug))];
+        const wantZh = needGetavQuery(slugs);
+        const wantManko = needMankoQuery(slugs);
+        const pending = slugs.filter((s) => !cache[s] || !cache[s].zh);
+        if (!wantZh.length && !wantManko.length && (!config.apiKey || !pending.length)) return;
+        running = true;
+        setButtonState('translating');
+        try {
+            if (wantZh.length) await resolveViaGetav(wantZh);
+            const stillNeedManko = wantManko.filter((s) => !cache[s] || !cache[s].zh);
+            if (stillNeedManko.length) await resolveViaManko(stillNeedManko);
+            if (config.apiKey) {
+                // 一页最多 20 部：日文页是逐部请求，避免首页几十张卡一口气打满站点
+                const jaRemain = slugs.filter((s) => !cache[s] || (!cache[s].ja && !cache[s].zh)).slice(0, 20);
+                for (let i = 0; i < jaRemain.length; i += 2) {
+                    await Promise.all(jaRemain.slice(i, i + 2).map(async (s) => {
+                        const ja = await fetch123avJaTitle(s);
+                        if (ja) {
+                            cache[s] = Object.assign(cache[s] || {}, { ja });
+                            saveCache(cache);
+                        }
+                    }));
+                }
+                const todo = slugs.filter((s) => cache[s] && cache[s].ja && !cache[s].zh);
+                for (let i = 0; i < todo.length; i += 20) {
+                    const chunk = todo.slice(i, i + 20);
+                    const zhArr = await translateBatch(chunk.map((s) => cache[s].ja));
+                    chunk.forEach((s, j) => { setZh(s, zhArr[j], 'llm'); });
+                    saveCache(cache);
+                    applyCached(collectCards());
+                }
+            }
+            lastError = null;
+            setButtonState('done');
+        } catch (e) {
+            log(e);
+            lastError = describeTitleError(e);
+            setButtonState('error', lastError);
+            if (panel && panel.style.display !== 'none') msg(lastError);
+        } finally {
+            running = false;
+            if (rerunAfter) {
+                rerunAfter = false;
+                setTimeout(enhanceTitles, 500);
+            }
+        }
+    }
+
     function collectCards() {
         if (SITE === 'jable') return collectJableCards();
         if (SITE === 'getav') return collectGetavCards();
+        if (SITE === '123av') return collect123avCards();
         const out = [];
         document.querySelectorAll('.thumbnail').forEach((thumb) => {
             // 标题链接优先在卡片内部找：首页（推荐/新着等网格）把 .my-2 标题放在
@@ -1719,6 +1863,7 @@
         if (!config.titlesEnabled) return;
         if (SITE === 'jable') return enhanceJableTitles();
         if (SITE === 'getav') return enhanceGetavTitles();
+        if (SITE === '123av') return enhance123avTitles();
         if (running) {
             rerunAfter = true;
             return;
@@ -1869,7 +2014,7 @@
         const inputStyle = 'width:100%;margin-top:2px;padding:5px;border-radius:6px;border:1px solid #4c566a;background:#2e3440;color:#eceff4';
         const ghostBtn = 'padding:6px;border:1px solid #4c566a;border-radius:6px;background:transparent;color:#d7dee9;cursor:pointer;font-size:12px';
         panel.innerHTML =
-            '<div style="font-weight:600;margin-bottom:8px">' + ({ jable: 'Jable 标题增强设置', getav: 'GetAV 增强设置' }[SITE] || 'MissAV 综合增强设置') + '</div>' +
+            '<div style="font-weight:600;margin-bottom:8px">' + ({ jable: 'Jable 标题增强设置', getav: 'GetAV 增强设置', '123av': '123AV 标题增强设置' }[SITE] || 'MissAV 综合增强设置') + '</div>' +
             '<button id="mve-save" style="width:100%;padding:6px;border:none;border-radius:6px;background:#3b7cd7;color:#fff;cursor:pointer">保存并应用</button>' +
             '<div style="margin:6px 0 2px;font-size:11px;color:#8b93a5">中文标题：缓存 → GetAV 精校 → Manko → 大模型兜底（前三级无需 Key；不再抓取 Jable）</div>' +
             '<details style="border-top:1px solid #2e3440;margin-top:4px">' +
@@ -3912,6 +4057,17 @@
         initJableFilmIntro();
     }
 
+    /** 123AV 列表/轮播标题单行省略、相关侧栏 line-clamp 两行，统一放开让完整标题可见 */
+    function init123avUi() {
+        injectStyleOnce('mve-123av-full-title',
+            '.card__title,.featured__title,.card__link,.featured__link{' +
+            'white-space:normal !important;overflow:visible !important;' +
+            'text-overflow:clip !important;overflow-wrap:break-word;}' +
+            '.vside__title{-webkit-line-clamp:unset !important;line-clamp:unset !important;' +
+            'display:block !important;overflow:visible !important;white-space:normal !important;' +
+            'overflow-wrap:break-word;}');
+    }
+
     function initMissavUi() {
         // .my-2.truncate 是卡片标题容器（含片单页网格化模块生成的同款结构）
         injectStyleOnce('mve-missav-full-title',
@@ -4068,7 +4224,7 @@
         }
         // 菜单入口无 DOM 依赖，最先注册：水合门控/模块异常都不会让用户失去入口
         if (typeof GM_registerMenuCommand === 'function') {
-            const menuLabel = { jable: 'Jable 标题增强设置', getav: 'GetAV 增强设置' }[SITE] || 'MissAV 综合增强设置';
+            const menuLabel = { jable: 'Jable 标题增强设置', getav: 'GetAV 增强设置', '123av': '123AV 标题增强设置' }[SITE] || 'MissAV 综合增强设置';
             GM_registerMenuCommand(menuLabel, togglePanel);
         }
         // GetAV 是 React 应用：水合前任何 DOM 写入都会触发 #418 并被整棵重建，
@@ -4098,6 +4254,7 @@
             safe('missav-ui', initMissavUi);
         }
         if (SITE === 'jable') safe('jable-ui', initJableUi);
+        if (SITE === '123av') safe('123av-ui', init123avUi);
         scheduleTitleRuns();
         safe('observer', startObserver);
     }
