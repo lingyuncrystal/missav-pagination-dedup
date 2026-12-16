@@ -1,5 +1,11 @@
 # Changelog
 
+## [4.0.31-dev.7] - 2026-12-16
+
+- **女演员目录页译名**：`/<语言>/actresses` 的 `a.actress__name` 卡片名（罗马音，与「我的女演员」页的 `.acard__name` 不同）也接入同一精确译名链路（`Yui Hatano` → 波多野结衣），原名保留在 `title` 与 `data-mve-original`。目录卡片并入页脚/演员专页的统一批处理，避免多个入口争用 `nameLinksRunning` 锁导致漏改；`mapWithLimit()` 把一页 24 张卡片的跨站反查限制在 3 并发，筛选/分页由增量观察器补跑。
+- **译文文字统一缩到 0.75 倍**：所有页面由脚本写入的中文译文（四站标题链、GetAV 系列卡名、123AV 演员/制作商译名）按自身原字号缩到 0.75 倍（15px → 11.25px、13px → 9.75px、36px → 27px），用 computed 像素值 + `!important` 覆盖站点样式，`data-mve-font-scaled` 保证定时补跑不叠加。站点原有中文、未翻译的名字与脚本自建 UI 不受影响。
+- **测试与验证**：`scripts/test-123av-followed.mjs` 扩到 43 项（目录页采集/调度/并发、字号缩放、有限并发池），全部 12 个单测通过；真站 `/cn/actresses` 与详情页注入确认译名、`title` 保留及 0.75 倍字号。
+
 ## [4.0.31-dev.6] - 2026-12-16
 
 - **演员专页标题译中文**：`/<语言>/actresses/<slug>` 的主标题 `h1.ahero__name` 是罗马音（如 `Honjo Bell`），现按与「我的女演员」/页脚相同的精确链路译为中文（→ 本庄铃）：从 123AV `/ja/actresses/<slug>` 取日文原名，GetAV `/ja/search` 精确匹配 id 后从 `/zh/stars/<id>` 取中文名，共享 `actor:<slug>` 缓存，原名保留在 `title` 与 `data-mve-original`。

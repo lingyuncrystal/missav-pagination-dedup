@@ -1,6 +1,6 @@
 # MissAV 综合增强（含 Jable / GetAV）
 
-适用于 [MissAV](https://missav.ws/)、[Jable](https://jable.tv/)、[GetAV](https://getav.net/) 与 [123AV](https://123av.com/) 的油猴（Tampermonkey / Violentmonkey）用户脚本：四站统一中文标题链 + 四站影片介绍 + MissAV 专属功能（翻页去重 / 片单网格化 / 预览独占 / 标题完整显示）+ Jable 标题增强 + GetAV 界面增强 + 123AV 标题修正、完整显示、详情 Tab、演员/制作商中文名与「我的女演员」列表、页脚演员导航及演员专页标题译名。脚本文件为 `missav-enhancer.user.js`。
+适用于 [MissAV](https://missav.ws/)、[Jable](https://jable.tv/)、[GetAV](https://getav.net/) 与 [123AV](https://123av.com/) 的油猴（Tampermonkey / Violentmonkey）用户脚本：四站统一中文标题链 + 四站影片介绍 + MissAV 专属功能（翻页去重 / 片单网格化 / 预览独占 / 标题完整显示）+ Jable 标题增强 + GetAV 界面增强 + 123AV 标题修正、完整显示、详情 Tab、演员/制作商中文名与「我的女演员」列表、女演员目录、页脚演员导航及演员专页标题译名，译文文字统一缩至原字号 0.75 倍。脚本文件为 `missav-enhancer.user.js`。
 
 > ⚠️ **改名提示（v4.1.0 起）**：`@name` 由「MissAV 综合增强（翻页去重 + 标题修正 + 片单网格化）」改为「MissAV 综合增强（含 Jable / GetAV）」，脚本管理器会视为新脚本。升级时请**先删除旧版，再安装新版**，否则同一页面会跑两份。标题缓存与 API Key 存在脚本管理器的脚本级存储里，删除旧脚本通常会一并清除，**建议升级前先在面板「导出配置+缓存」，装好新版后再「导入」**。
 
@@ -83,7 +83,9 @@ MissAV 详情页在原有 Tab 旁提供「影片介绍」；Jable 详情页有�
 
 演员与制作商名也统一译为中文：按「缓存 → GetAV 免费反查 → 大模型（填了 Key 才用）」解析。免费反查用 chip 链接里的罗马音 slug（如 `hikaru-miyanishi`）搜 GetAV 中文页，从结果里按出现次数取最可能的中文名（`Hikaru Miyanishi` → 宫西光、`Sex Agent/Mousouzoku` → 妄想族）；`/cn` `/tw` `/en` `/ja` `/ko` 各语言页都生效，日文页片假名（`宮西ﾋｶﾙ`）也能还原。未命中记 7 天负缓存避免反复请求；原名保留在 `title` 悬浮提示中，类别/标签不受影响。
 
-「我的女演员」页（`/<语言>/me/actresses`）的收藏卡片名同样译为中文：先从 123AV `/ja/actresses/<slug>` 取日文原名，再到 GetAV `/ja/search` **按原名精确匹配**演员 id，最后从 `/zh/stars/<id>` 取中文名（`Honjo Bell` → 本庄铃、`Ichihana` → 一花、`Naho Ozawa` → 小泽菜穗），避免罗马音模糊搜索认错人。半角片假名与平/片假名差异自动规范化；与详情页共用 `actor:<slug>` 缓存，查不到记负缓存，填了 Key 才用大模型兜底。详情页等所有 123AV 页面的页脚「女演员」导航（5 条链接）也走同一流程译为中文（`Nagi Hikaru` → 凪光、`Kaede Karen` → 枫花恋、`Yua Mikami` → 三上悠亚），原名保留在悬浮提示中。演员专页（`/<语言>/actresses/<slug>`）的主标题 `h1.ahero__name` 也是罗马音，同样按该流程译为中文（`Honjo Bell` → 本庄铃）；它与页脚导航合并为同一次批处理，避免两者争用译名锁导致标题漏改。
+「我的女演员」页（`/<语言>/me/actresses`）的收藏卡片名同样译为中文：先从 123AV `/ja/actresses/<slug>` 取日文原名，再到 GetAV `/ja/search` **按原名精确匹配**演员 id，最后从 `/zh/stars/<id>` 取中文名（`Honjo Bell` → 本庄铃、`Ichihana` → 一花、`Naho Ozawa` → 小泽菜穗），避免罗马音模糊搜索认错人。半角片假名与平/片假名差异自动规范化；与详情页共用 `actor:<slug>` 缓存，查不到记负缓存，填了 Key 才用大模型兜底。详情页等所有 123AV 页面的页脚「女演员」导航（5 条链接）也走同一流程译为中文（`Nagi Hikaru` → 凪光、`Kaede Karen` → 枫花恋、`Yua Mikami` → 三上悠亚），原名保留在悬浮提示中。演员专页（`/<语言>/actresses/<slug>`）的主标题 `h1.ahero__name` 也是罗马音，同样按该流程译为中文（`Honjo Bell` → 本庄铃）；女演员目录页（`/<语言>/actresses`）的 `a.actress__name` 卡片名同样译中文（`Yui Hatano` → 波多野结衣）。这些入口与页脚导航合并为同一次批处理，避免争用译名锁导致漏改，并用并发上限 3 控制一页 24 张卡片的跨站请求。
+
+所有页面由脚本写入的中文译文（标题链与演员/制作商译名）字号统一缩到原字号的 **0.75 倍**（如 15px → 11.25px、13px → 9.75px），用 `!important` 覆盖站点样式且重跑不叠加；站点原本的中文、未翻译的名字与脚本自建 UI 不受影响。
 
 ## 设置面板
 
@@ -128,11 +130,11 @@ https://123av.me/*      https://www.123av.me/*
 | titles | 标题修正：隐藏 iframe 抓 `/ja/` 页面（站点有 Cloudflare 人机验证，fetch/XHR 拿不到未缓存页面，iframe 让浏览器自己完成验证）；大模型重译兼容 OpenAI 格式 `/chat/completions`（404 时自动发现可用模型），每批 ≤20 条，`response_format` 不支持时自动降级。Jable 走独立流程：按假名/汉字判定标题语言，中文加「字幕」徽章、日文记缓存后走同一套大模型翻译，中文原文不入缓存避免污染多站共用缓存 |
 | settings-ui | 浮动按钮 + 设置面板；大模型服务预设（`PROVIDERS`）下拉选择自动填地址/模型，旧配置按 baseUrl 反推归类；`GM_setValue` 持久缓存 slug → 日文/中文标题；Jable 上自动隐藏 MissAV 专属开关；MissAV Plus 重渲染标题时由 MutationObserver 防抖回写 |
 | getav-ui | GetAV 界面增强（原独立脚本并入）：解除标题截断、title 属性补全、列表页标题放大、订阅页三列网格；独立 MutationObserver 增量扫描新增节点 |
-| 123av | 123AV 标题修正与完整显示 + 详情影片介绍 Tab + 演员/制作商中文名：采集 `.card__link` / `.featured__link` / `h1.watch__title`，番号剥 `-Uncensored-Leaked` 后缀复用跨站缓存；只把 `/ja` 原文记为 ja，站点的 `/tw` 机翻不入中文缓存；缺 Key 时只走免费源，填了 Key 才按真实路径抓 `/ja` 页做大模型兜底；详情 Tab 复用 netflav + 7mmtv 取数；译名按罗马音 slug 反查 GetAV，独立 nameCache 记录命中/未命中；演员专页 `h1.ahero__name` 与页脚导航合并批处理译名 |
+| 123av | 123AV 标题修正与完整显示 + 详情影片介绍 Tab + 演员/制作商中文名 + 译文 0.75 倍字号：采集 `.card__link` / `.featured__link` / `h1.watch__title`，番号剥 `-Uncensored-Leaked` 后缀复用跨站缓存；只把 `/ja` 原文记为 ja，站点的 `/tw` 机翻不入中文缓存；缺 Key 时只走免费源，填了 Key 才按真实路径抓 `/ja` 页做大模型兜底；详情 Tab 复用 netflav + 7mmtv 取数；译名按罗马音 slug 反查 GetAV，独立 nameCache 记录命中/未命中；演员专页 `h1.ahero__name`、目录页 `a.actress__name` 与页脚导航合并批处理译名（并发上限 3） |
 
 ## 版本
 
-当前版本：**4.0.31-dev.6**（研发版；正式版为 4.1.3），详见 [CHANGELOG](./CHANGELOG.md)。
+当前版本：**4.0.31-dev.7**（研发版；正式版为 4.2.0），详见 [CHANGELOG](./CHANGELOG.md)。
 
 ## 发布流程
 

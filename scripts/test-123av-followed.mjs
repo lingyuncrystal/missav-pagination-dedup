@@ -116,16 +116,36 @@ function makeNode(href, text) {
         closest: () => ({ getAttribute: () => href }),
     };
 }
-async function runEnhance(nodes, cache, which = 'enhance123avFollowedActresses') {
+// 通用桩：缩放只记调用，有限并发按序执行，保证既测到调用点又不改变原有语义
+function makeStubs(pathname, nodes, cache, saved) {
+    const scaled = [];
+    const concurrency = [];
+    return {
+        scaled, concurrency,
+        args: [
+            '123av', { pathname }, { querySelectorAll: () => [...nodes], querySelector: () => nodes[0] || null },
+            cache, 1000,
+            async (slug) => (slug === 'honjo-bell' ? '本庄铃' : null),
+            async () => [], { apiKey: '' }, () => saved.push('save'),
+            (el) => scaled.push(el),
+            async (items, limit, fn) => {
+                concurrency.push({ n: items.length, limit });
+                const out = new Array(items.length);
+                for (let i = 0; i < items.length; i++) out[i] = await fn(items[i], i);
+                return out;
+            },
+        ],
+    };
+}
+async function runEnhance(nodes, cache, which = 'enhance123avFollowedActresses', pathname = '/cn/me/actresses') {
     const saved = [];
+    const stubs = makeStubs(pathname, nodes, cache, saved);
     const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL',
         'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
-        `let lastError = null; ${helperSnippet} ${enhanceSnippet}; return ${which};`)(
-        '123av', { pathname: '/cn/me/actresses' }, { querySelectorAll: () => nodes }, cache, 1000,
-        async (slug) => (slug === 'honjo-bell' ? '本庄铃' : null),
-        async () => [], { apiKey: '' }, () => saved.push('save'));
+        'scaleTranslatedFont', 'mapWithLimit',
+        `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${helperSnippet} ${enhanceSnippet}; return ${which};`)(...stubs.args);
     await fn();
-    return saved;
+    return { saved, scaled: stubs.scaled, concurrency: stubs.concurrency };
 }
 const cachedNode = makeNode('/cn/actresses/honjo-bell', 'Honjo Bell');
 await runEnhance([cachedNode], { 'actor:honjo-bell': { zh: '本庄铃' } });
@@ -135,9 +155,12 @@ assert(cachedNode.textContent === '本庄铃' && cachedNode.title === 'Honjo Bel
 const freshNode = makeNode('/cn/actresses/honjo-bell', 'Honjo Bell');
 const missNode = makeNode('/cn/actresses/nagi-hikaru', 'Nagi Hikaru');
 const cache = {};
-const saved = await runEnhance([freshNode, missNode], cache);
+const { saved, scaled, concurrency } = await runEnhance([freshNode, missNode], cache);
 assert(freshNode.textContent === '本庄铃' && freshNode.title === 'Honjo Bell' && saved.length >= 1,
     '未命中时反查并写缓存');
+assert(scaled.includes(freshNode), '译文写回后调用字号缩放');
+assert(concurrency.length === 1 && concurrency[0].limit === 3 && concurrency[0].n === 2,
+    '批量反查走有限并发池（上限 3）');
 assert(cache['actor:nagi-hikaru'] && cache['actor:nagi-hikaru'].miss && !missNode.title,
     '查不到的名字记负缓存且不改 DOM');
 
@@ -169,12 +192,11 @@ function makeHeroNode(text) {
 const heroSnippet = extractFunction('    /** 把演员专页 /<lang>/actresses/<slug>', '    /** 列表可能由 Alpine 增量刷新');
 async function runHero(pathname, cache, heroNode) {
     const saved = [];
+    const stubs = makeStubs(pathname, [heroNode], cache, saved);
     const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL',
         'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
-        `let lastError = null; ${helperSnippet} ${heroSnippet}; return enhance123avActressHero;`)(
-        '123av', { pathname }, { querySelector: () => heroNode }, cache, 1000,
-        async (slug) => (slug === 'honjo-bell' ? '本庄铃' : null),
-        async () => [], { apiKey: '' }, () => saved.push('save'));
+        'scaleTranslatedFont', 'mapWithLimit',
+        `let lastError = null; let safe = () => {}; ${helperSnippet} ${heroSnippet}; return enhance123avActressHero;`)(...stubs.args);
     await fn();
     return saved;
 }
@@ -196,4 +218,71 @@ await runHero('/cn/me/actresses', {}, heroSkipped);
 assert(heroSkipped.textContent === 'Honjo Bell' && !heroSkipped.dataset.mveSlug,
     '/me/actresses 等非演员专页不触发标题译名');
 
-console.log('123AV 我的女演员、页脚与演员专页标题译名单测全部通过');
+/* ---------------- 女演员目录 /<lang>/actresses ---------------- */
+
+assert(source.includes("document.querySelectorAll('a.actress__name[href*=\"/actresses/\"]')") &&
+    source.includes('/^\\/[a-z]{2}\\/actresses\\/?$/'),
+    '目录页按 a.actress__name 采集，路径限定 /<lang>/actresses');
+assert(source.includes('collect123avDirectoryNames(nodes);') &&
+    source.includes('watch123avDirectoryNames();'),
+    '目录卡片并入统一批处理，并带增量刷新观察器');
+assert(source.includes("safe('123av-directory-names', enhance123avActressDirectory)"),
+    '观察器补跑走目录页独立入口');
+assert(source.includes('a.actress__name[href*="/actresses/"]:not([data-mve-original])'),
+    '观察器只在新卡片未打原名标记时补跑');
+
+const dirSnippet = extractFunction('    /** 女演员目录 /<lang>/actresses', '    /** 列表可能由 Alpine 增量刷新');
+async function runDirectory(pathname, nodes, cache) {
+    const saved = [];
+    const stubs = makeStubs(pathname, nodes, cache, saved);
+    const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL',
+        'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
+        'scaleTranslatedFont', 'mapWithLimit',
+        `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${helperSnippet} ${dirSnippet}; return enhance123avActressDirectory;`)(...stubs.args);
+    await fn();
+    return { saved, scaled: stubs.scaled, concurrency: stubs.concurrency };
+}
+const dirNode = makeNode('/cn/actresses/yui-hatano', 'Yui Hatano');
+await runDirectory('/cn/actresses', [dirNode], { 'actor:yui-hatano': { zh: '波多野结衣' } });
+assert(dirNode.textContent === '波多野结衣' && dirNode.title === 'Yui Hatano',
+    '目录页卡片名命中缓存后换成中文并保留罗马音');
+
+const dirFresh = makeNode('/cn/actresses/honjo-bell', 'Honjo Bell');
+const dirRes = await runDirectory('/cn/actresses', [dirFresh], {});
+assert(dirFresh.textContent === '本庄铃' && dirRes.concurrency[0].limit === 3,
+    '目录页 24 卡片规模仍走并发上限 3');
+const dirSkipped = makeNode('/cn/actresses/honjo-bell', 'Honjo Bell');
+await runDirectory('/cn/actresses/honjo-bell', [dirSkipped], { 'actor:honjo-bell': { zh: '本庄铃' } });
+assert(dirSkipped.textContent === 'Honjo Bell', '演员专页不触发目录页译名');
+
+/* ---------------- 译文文字字号缩放 0.75 倍 ---------------- */
+
+assert(source.includes('const TRANSLATED_FONT_SCALE = 0.75;'), '统一缩放系数为 0.75');
+const scaleSnippet = extractFunction('    function scaleTranslatedFont(el)', '    /** 有限并发');
+const fontScale = new Function('getComputedStyle', 'TRANSLATED_FONT_SCALE',
+    `${scaleSnippet}; return scaleTranslatedFont;`)(() => ({ fontSize: '15px' }), 0.75);
+const fsNode = { dataset: {}, style: { setProperty: (k, v, p) => { fsNode.style[k] = v; fsNode.style.priority = p; } } };
+fontScale(fsNode);
+assert(fsNode.style['font-size'] === '11.25px' && fsNode.style.priority === 'important' &&
+    fsNode.dataset.mveFontScaled === '1',
+    '15px 译文缩到 11.25px，带 !important 覆盖站点样式');
+fontScale(fsNode);
+assert(fsNode.style['font-size'] === '11.25px', '重跑不重复缩放（幂等）');
+assert(source.includes('if (isTranslated) scaleTranslatedFont(el)') &&
+    source.includes('setTextSafe(anchor, want, true)'),
+    '标题链中文译文写回时缩放，补全原文不受影响');
+assert(source.includes('scaleTranslatedFont(t.node);') && source.includes('scaleTranslatedFont(chip);'),
+    '译名链路各写回点均缩放');
+
+const limitSnippet = extractFunction('    async function mapWithLimit(items, limit, fn)', '    /**\n     * MissAV 给带字幕');
+const mapWithLimit = new Function(`${limitSnippet}; return mapWithLimit;`)();
+let peak = 0, active = 0;
+const result = await mapWithLimit([1, 2, 3, 4, 5, 6, 7], 3, async (n) => {
+    active++; peak = Math.max(peak, active);
+    await new Promise((r) => setTimeout(r, 1));
+    active--; return n * 2;
+});
+assert(JSON.stringify(result) === JSON.stringify([2, 4, 6, 8, 10, 12, 14]) && peak === 3,
+    '有限并发池最多同时 3 个任务且保持结果顺序');
+
+console.log('123AV 我的女演员、目录、页脚、演员专页译名与字号缩放单测全部通过');
