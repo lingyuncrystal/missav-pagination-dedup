@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.14
-// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，其他译文保留页面原字号。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
+// @version      4.0.31-dev.15
+// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，其他译文保留页面原字号。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
 // @icon         https://missav.ws/favicon.ico
@@ -4711,10 +4711,160 @@
             'overflow-wrap:break-word;}');
     }
 
+    /* ---------------- 123AV「我的系列」：真实关注数据 + 我的女演员同款卡片 ---------------- */
+    function is123avMySeriesPage() {
+        if (!is123avCnPage() || !/^\/cn\/me\/following\/?$/i.test(location.pathname)) return false;
+        return new URLSearchParams(location.search).get('type') === 'series';
+    }
+
+    /** 菜单由站点晚间重渲染时也会重建，因此每次恢复都按当前 DOM 补齐位置。 */
+    function ensure123avMySeriesMenu() {
+        if (!is123avCnPage()) return;
+        document.querySelectorAll('a.usermenu__item[href*="/me/actresses"]').forEach((actressLink) => {
+            const menu = actressLink.closest('.usermenu__menu');
+            if (!menu || !menu.querySelector('a.usermenu__item[href*="/me/collection"]')) return;
+            let link = menu.querySelector('a[data-mve-my-series="1"]');
+            if (!link) {
+                link = document.createElement('a');
+                link.className = 'usermenu__item';
+                link.dataset.mveMySeries = '1';
+                link.href = '/cn/me/following?type=series';
+                link.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+                    '<rect x="4" y="5" width="13" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"></rect>' +
+                    '<path d="M8 5V4a2 2 0 012-2h8a2 2 0 012 2v13a2 2 0 01-2 2h-1M8 9h5M8 13h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path>' +
+                    '</svg>我的系列';
+            }
+            // insertBefore 即使插入同一节点也会产生 childList 突变，位置正确时不要再碰 DOM。
+            if (actressLink.previousElementSibling !== link) menu.insertBefore(link, actressLink);
+        });
+    }
+
+    function filter123avMySeries(grid, query) {
+        if (!grid) return;
+        const wanted = String(query || '').trim().toLocaleLowerCase();
+        let visible = 0;
+        grid.querySelectorAll('.mve-series-card').forEach((card) => {
+            const name = card.querySelector('.acard__name');
+            const show = !wanted || (name && name.textContent.toLocaleLowerCase().includes(wanted));
+            const display = show ? '' : 'none';
+            // DOM 恢复观察器会重复调用筛选；只在状态变化时写入，避免 attributes 突变形成死循环。
+            if (card.hidden === show) card.hidden = !show;
+            if (card.style.display !== display) card.style.display = display;
+            if (show) visible++;
+        });
+        let empty = grid.querySelector('.mve-series-empty');
+        if (!wanted || visible) {
+            if (empty) empty.remove();
+            return;
+        }
+        if (!empty) {
+            empty = document.createElement('div');
+            empty.className = 'mve-series-empty';
+            empty.textContent = '没有匹配的系列';
+            grid.appendChild(empty);
+        }
+    }
+
+    /** 只改现有节点的 class/结构，保留取消关注按钮及其 Alpine 事件和当前登录态。 */
+    function enhance123avMySeries() {
+        ensure123avMySeriesMenu();
+        if (!is123avMySeriesPage()) return false;
+        const wrap = document.querySelector('main.feed .wrap');
+        const list = wrap && wrap.querySelector('.follow-list, .agrid[data-mve-series-grid]');
+        if (!wrap || !list) return false;
+        if (wrap.dataset.mveMySeries === '1') {
+            const input = wrap.querySelector('[data-mve-series-search] input');
+            filter123avMySeries(list, input ? input.value : '');
+            return true;
+        }
+
+        injectStyleOnce('mve-123av-my-series',
+            '.mve-series-card .acard__avatar{display:flex!important;align-items:center;justify-content:center;' +
+            'background:linear-gradient(145deg,#334155,#172033)!important;}' +
+            '.mve-series-card .acard__avatar svg{width:46%;height:46%;color:#cbd5e1;}' +
+            '.mve-series-empty{grid-column:1/-1;padding:44px 0;text-align:center;color:rgba(255,255,255,.55);}'
+        );
+
+        const heading = wrap.querySelector('.pagehead__title');
+        if (heading) heading.textContent = '我的系列';
+        document.title = '我的系列 — 123AV';
+        const rows = [...list.children].filter((el) => el.classList.contains('follow-row'));
+        const count = wrap.querySelector('.pagehead__count');
+        if (count && wrap.dataset.mveMySeries !== '1') {
+            const match = count.textContent.match(/关注\s*([\d,]+)\s*个/);
+            count.textContent = (match ? match[1] : String(rows.length)) + '个系列';
+        }
+
+        const form = wrap.querySelector('form.filters');
+        if (form && !form.querySelector('[data-mve-series-search]')) {
+            const typeSelect = [...form.querySelectorAll('.sel')].find((el) => el.querySelector('input[name="type"]'));
+            const typeInput = form.querySelector('input[name="type"]');
+            // 类型隐藏域必须移出被替换的下拉框，排序翻页时仍限定 series。
+            if (typeInput) form.insertBefore(typeInput, form.firstChild);
+            const search = document.createElement('div');
+            search.className = 'asearch';
+            search.dataset.mveSeriesSearch = '1';
+            search.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4.2-4.2"></path></svg>';
+            const input = document.createElement('input');
+            input.type = 'search';
+            input.name = 'q';
+            input.placeholder = '搜索系列…';
+            input.autocomplete = 'off';
+            input.value = new URLSearchParams(location.search).get('q') || '';
+            search.appendChild(input);
+            if (typeSelect) typeSelect.replaceWith(search);
+            else form.insertBefore(search, form.querySelector('.fspace'));
+            input.addEventListener('input', () => filter123avMySeries(list, input.value));
+        }
+
+        rows.forEach((row) => {
+            const main = row.querySelector('.follow-row__main');
+            const link = main && main.querySelector('a.follow-row__name[href*="/series/"]');
+            if (!main || !link) return;
+            const name = link.textContent.trim();
+            const metaText = (main.querySelector('.follow-row__meta')?.textContent || '').replace(/\s+/g, ' ').trim();
+            const metaParts = metaText.match(/[\d,]+\s*个(?:视频|关注者)/g) || [];
+
+            link.className = 'acard';
+            link.textContent = '';
+            const avatar = document.createElement('span');
+            avatar.className = 'acard__avatar';
+            avatar.setAttribute('aria-hidden', 'true');
+            avatar.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">' +
+                '<rect x="4" y="5" width="13" height="15" rx="2"></rect>' +
+                '<path d="M8 5V4a2 2 0 012-2h8a2 2 0 012 2v13a2 2 0 01-2 2h-1M8 9h5M8 13h5" stroke-linecap="round"></path></svg>';
+            const body = document.createElement('span');
+            body.className = 'acard__body';
+            const nameNode = document.createElement('span');
+            nameNode.className = 'acard__name';
+            nameNode.textContent = name;
+            const metaNode = document.createElement('span');
+            metaNode.className = 'acard__meta';
+            metaNode.textContent = metaParts.join(' · ') || metaText;
+            body.append(nameNode, metaNode);
+            link.append(avatar, body);
+
+            const button = row.querySelector('button.follow-row__unfollow');
+            row.insertBefore(link, button || null);
+            if (button) button.className = 'follow-btn afollow__unfollow';
+            main.remove();
+            const badge = row.querySelector('.follow-row__badge');
+            if (badge) badge.remove();
+            row.className = 'afollow mve-series-card';
+        });
+        list.className = 'agrid';
+        list.dataset.mveSeriesGrid = '1';
+        wrap.dataset.mveMySeries = '1';
+        const searchInput = form && form.querySelector('[data-mve-series-search] input');
+        filter123avMySeries(list, searchInput ? searchInput.value : '');
+        return true;
+    }
+
     function init123avUi() {
         if (!is123avCnPage()) return;
         apply123avTitleStyles();
         initFilm123avTab();
+        safe('123av-my-series', enhance123avMySeries);
         const runNames = () => {
             if (!is123avCnPage()) return;
             safe('123av-names', enhance123avNames);
@@ -4737,6 +4887,7 @@
     function recover123avUi() {
         if (!is123avCnPage() || !document.body) return;
         if (!document.getElementById('mve-123av-full-title')) apply123avTitleStyles();
+        safe('123av-my-series-recover', enhance123avMySeries);
         const needsUi = !btn || !document.contains(btn) || !panel || !document.contains(panel);
         if (needsUi) safe('settings-ui-recover', buildUI);
         if (film123avSlug() && !document.querySelector('.mve-123av-tabbar')) {
