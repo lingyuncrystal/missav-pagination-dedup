@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.3
-// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV 标题修正与完整显示、详情影片介绍 Tab、演员/制作商中文名。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
+// @version      4.0.31-dev.4
+// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV 标题修正与完整显示、详情影片介绍 Tab、演员/制作商中文名、「我的女演员」列表译名。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
 // @icon         https://missav.ws/favicon.ico
@@ -4344,6 +4344,159 @@
         }
     }
 
+    /* ---------------- 123AV「我的女演员」列表译名 ----------------
+     * /<lang>/me/actresses 的卡片名是罗马音（a.acard > span.acard__name）。
+     * 按 123AV /ja/actresses/<slug> 的日文原名，到 GetAV /ja/search 精确匹配
+     * 演员 id，再从 /zh/stars/<id> 取中文名——比直接按罗马音模糊搜索准确，
+     * 避免「nagi hikaru」误命中片假名含 hikaru 的其他演员。
+     * 与详情页共用 nameCache 的 actor:<slug> 键。
+     */
+    function jaNameVariants(name) {
+        const base = String(name || '').normalize('NFKC').trim();
+        if (!base) return [];
+        const hiragana = base.replace(/[\u30a1-\u30f6]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+        return [...new Set([base, hiragana])];
+    }
+
+    function parse123avJaName(html) {
+        if (!html) return '';
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const h = doc.querySelector('h1.ahero__name') || doc.querySelector('h1');
+        return h ? (h.textContent || '').trim() : '';
+    }
+
+    /** GetAV 日文搜索结果里按原名精确匹配，返回演员 id */
+    function parseGetavJaStarId(html, variants) {
+        if (!html || !variants.length) return '';
+        const wanted = new Set(variants.map((v) => v.normalize('NFKC').trim()));
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const hits = [];
+        doc.querySelectorAll('a[href*="/ja/stars/"]').forEach((a) => {
+            const text = (a.textContent || '').trim().normalize('NFKC');
+            if (!wanted.has(text)) return;
+            const m = (a.getAttribute('href') || '').match(/\/ja\/stars\/(\d+)/);
+            if (m) hits.push(m[1]);
+        });
+        return hits[0] || '';
+    }
+
+    /** GetAV 中文演员页 h1 形如「凪光女优」，剥掉后缀 */
+    function parseGetavZhStarName(html) {
+        if (!html) return '';
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const h = doc.querySelector('h1');
+        const name = h ? (h.textContent || '').trim().replace(/(女优|男优)$/, '') : '';
+        return name && HAN_RE.test(name) ? name : '';
+    }
+
+    async function fetchFollowedName(slug) {
+        let ja = '';
+        try {
+            const res = await httpGet('https://123av.com/ja/actresses/' + encodeURIComponent(slug));
+            if (res.status >= 200 && res.status < 300) ja = parse123avJaName(res.text);
+        } catch (e) { log('123AV 日文演员页读取失败 ' + slug, e); }
+        if (ja) {
+            const variants = jaNameVariants(ja);
+            // 假名表记站点间可能不同，逐个变体试；只在日文名精确命中时才取中文名
+            for (const v of variants) {
+                try {
+                    const res = await httpGet('https://getav.net/ja/search?q=' + encodeURIComponent(v));
+                    if (res.status < 200 || res.status >= 300) continue;
+                    const id = parseGetavJaStarId(res.text, variants);
+                    if (!id) continue;
+                    const zhRes = await httpGet('https://getav.net/zh/stars/' + id);
+                    const zh = parseGetavZhStarName(zhRes.text);
+                    if (zh) return zh;
+                } catch (e) { log('GetAV 日文名反查失败 ' + v, e); }
+            }
+        }
+        // 没取到日文原名时退回罗马音频次法（与详情页同款）
+        return fetchGetavName(slug, 'actor');
+    }
+
+    let followedNamesRunning = false;
+    async function enhance123avFollowedActresses() {
+        if (SITE !== '123av' || !/\/me\/actresses\/?$/.test(location.pathname) || followedNamesRunning) return;
+        const nodes = [...document.querySelectorAll('a.acard[href*="/actresses/"] .acard__name')];
+        if (!nodes.length) return;
+        const todo = [];
+        nodes.forEach((node) => {
+            const link = node.closest('a.acard');
+            const slug = ((link && link.getAttribute('href') || '').split('/').filter(Boolean).pop() || '').toLowerCase();
+            const original = node.dataset.mveOriginal || (node.textContent || '').trim();
+            if (!slug || !original) return;
+            node.dataset.mveOriginal = original;
+            const key = 'actor:' + slug;
+            const hit = nameCache[key];
+            if (hit && hit.zh) {
+                node.textContent = hit.zh;
+                node.title = original;
+                return;
+            }
+            if (hit && hit.miss && Date.now() - hit.miss < NAME_MISS_TTL) return;
+            todo.push({ node, slug, original, key });
+        });
+        if (!todo.length) return;
+        followedNamesRunning = true;
+        try {
+            const zhList = await Promise.all(todo.map((t) => fetchFollowedName(t.slug)));
+            const llmTodo = [];
+            let changed = false;
+            todo.forEach((t, i) => {
+                const zh = zhList[i];
+                if (zh && zh !== t.original) {
+                    t.node.textContent = zh;
+                    t.node.title = t.original;
+                    nameCache[t.key] = { zh };
+                    changed = true;
+                } else {
+                    llmTodo.push(t);
+                }
+            });
+            if (changed) saveNameCache();
+            if (llmTodo.length && config.apiKey) {
+                const zhArr = await translateNamesBatch(llmTodo.map((t) => t.original), 'actor');
+                let llmChanged = false;
+                llmTodo.forEach((t, i) => {
+                    const zh = (zhArr[i] || '').trim();
+                    if (!zh || zh === t.original) return;
+                    t.node.textContent = zh;
+                    t.node.title = t.original;
+                    nameCache[t.key] = { zh, src: 'llm' };
+                    llmChanged = true;
+                });
+                if (llmChanged) saveNameCache();
+            }
+            const missNow = Date.now();
+            let missChanged = false;
+            llmTodo.forEach((t) => {
+                if (config.apiKey && nameCache[t.key] && nameCache[t.key].zh) return;
+                if (nameCache[t.key] && nameCache[t.key].miss && missNow - nameCache[t.key].miss < NAME_MISS_TTL) return;
+                nameCache[t.key] = { miss: missNow };
+                missChanged = true;
+            });
+            if (missChanged) saveNameCache();
+            lastError = null;
+        } catch (e) {
+            log('123AV 我的女演员译名失败', e);
+        } finally {
+            followedNamesRunning = false;
+        }
+    }
+
+    /** 列表可能由 Alpine 增量刷新，新卡片出现时补跑一次 */
+    function watch123avFollowedNames() {
+        if (SITE !== '123av' || !/\/me\/actresses\/?$/.test(location.pathname)) return;
+        const observer = new MutationObserver(() => {
+            if (document.querySelector('a.acard[href*="/actresses/"] .acard__name:not([data-mve-original])')) {
+                observer.disconnect();
+                safe('123av-followed-names', enhance123avFollowedActresses);
+            }
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        setTimeout(() => observer.disconnect(), 15000);
+    }
+
     /** 123AV 列表/轮播标题单行省略、相关侧栏 line-clamp 两行，统一放开让完整标题可见 */
     function init123avUi() {
         injectStyleOnce('mve-123av-full-title',
@@ -4355,6 +4508,10 @@
             'overflow-wrap:break-word;}');
         initFilm123avTab();
         [600, 2200].forEach((ms) => setTimeout(() => safe('123av-names', enhance123avNames), ms));
+        if (/\/me\/actresses\/?$/.test(location.pathname)) {
+            watch123avFollowedNames();
+            [600, 2200].forEach((ms) => setTimeout(() => safe('123av-followed-names', enhance123avFollowedActresses), ms));
+        }
     }
 
     function initMissavUi() {
