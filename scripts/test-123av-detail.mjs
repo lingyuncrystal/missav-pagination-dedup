@@ -134,6 +134,21 @@ const fallbackGet = new Function('fetch', 'httpGet', 'log', `${localGetSnippet};
     async () => ({ status: 200, text: 'GM 回退' }), () => {});
 assert((await fallbackGet('https://123av.com/ja/actresses/momoe-horikita')).text === 'GM 回退',
     '原生同源请求异常时仍可回退 GM');
+let nativeAbortCount = 0;
+let timeoutFallbackCount = 0;
+class AbortControllerStub {
+    constructor() { this.signal = {}; }
+    abort() { nativeAbortCount++; }
+}
+const timeoutGet = new Function('fetch', 'httpGet', 'log', 'AbortController', 'setTimeout', 'clearTimeout',
+    `${localGetSnippet}; return httpGet123avPage;`)(
+    () => new Promise(() => {}),
+    async () => { timeoutFallbackCount++; return { status: 200, text: '超时后 GM 回退' }; },
+    () => {}, AbortControllerStub, (fn) => { fn(); return 1; }, () => {});
+assert((await timeoutGet('https://123av.com/ja/actresses/momoe-horikita')).text === '超时后 GM 回退' &&
+    nativeAbortCount === 1 && timeoutFallbackCount === 1,
+    '原生同源请求挂起时触发超时，中止原请求并回退 GM');
+assert(localGetSnippet.includes('clearTimeout(timer)'), '原生请求完成后清理超时计时器');
 
 /* ---------------- 详情影片级演员链：性别、顺序与数量防错配 ---------------- */
 
@@ -213,8 +228,8 @@ assert(!source.includes('ACTOR_NAME_ALIASES') && !source.includes('MAKER_NAME_AL
 assert(source.includes('hit.hitVersion === NAME_HIT_VERSION') && source.includes('hitVersion: NAME_HIT_VERSION'),
     '旧版演员正缓存按策略版本重验，避免持续复用错配译名');
 assert(source.includes('hit.missVersion === NAME_MISS_VERSION') && source.includes('missVersion: NAME_MISS_VERSION') &&
-    source.includes('const NAME_MISS_VERSION = 5;'),
-    '负缓存升至 5，旧版失败记录不会挡住影片级新链');
+    source.includes('const NAME_MISS_VERSION = 6;'),
+    '负缓存升至 6，旧版误记的网络失败会自动重试');
 assert(source.includes('let namesRerun = false;') && source.includes("safe('123av-names-rerun', enhance123avNames)"),
     '详情查询期间发生 DOM 重建时自动补跑，不静默丢任务');
 assert(source.includes("return /\\/(?:actresses?|actors?|stars?)\\//i.test(href);") &&
