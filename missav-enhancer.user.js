@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.2.0
-// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV 标题修正与完整显示、详情影片介绍 Tab、演员/制作商中文名、「我的女演员」列表、页脚演员导航与演员专页标题译名。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
+// @version      4.2.1
+// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV 标题修正与完整显示、详情影片介绍 Tab、演员/制作商中文名、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名；译文文字统一缩至原字号 0.75 倍。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
 // @icon         https://missav.ws/favicon.ico
@@ -119,8 +119,9 @@
      */
     const textWrites = { node: 0, block: 0, samples: [] };
 
-    function setTextSafe(el, text) {
+    function setTextSafe(el, text, isTranslated) {
         if (!el) return false;
+        if (isTranslated) scaleTranslatedFont(el); // 仅中文译文按 0.75 倍缩放，幂等
         const kids = el.childNodes;
         if (kids.length === 1 && kids[0].nodeType === Node.TEXT_NODE) {
             if (kids[0].nodeValue !== text) kids[0].nodeValue = text;
@@ -149,6 +150,32 @@
             textWrites.samples.push(el.tagName.toLowerCase() + (cls ? '.' + cls.split(/\s+/)[0] : ''));
         }
         return false;
+    }
+
+    /** 脚本写入的中文译文统一缩到原字号的 0.75 倍（所有站点、所有页面生效）。
+     *  用 computed 像素值 + !important 精确覆盖站点字号，dataset 标记保证重跑不叠加。 */
+    const TRANSLATED_FONT_SCALE = 0.75;
+    function scaleTranslatedFont(el) {
+        if (!el || !el.style || el.dataset.mveFontScaled) return;
+        let fs = 0;
+        try { fs = parseFloat(getComputedStyle(el).fontSize); } catch (e) { /* 非 DOM 环境跳过 */ }
+        if (!fs || !isFinite(fs)) return;
+        el.dataset.mveFontScaled = '1';
+        el.style.setProperty('font-size', (fs * TRANSLATED_FONT_SCALE).toFixed(2) + 'px', 'important');
+    }
+
+    /** 有限并发：大列表（如 123AV 女演员目录一页 24 个）不能一次性全发跨站请求 */
+    async function mapWithLimit(items, limit, fn) {
+        const out = new Array(items.length);
+        let cursor = 0;
+        const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+            while (cursor < items.length) {
+                const i = cursor++;
+                out[i] = await fn(items[i], i);
+            }
+        });
+        await Promise.all(workers);
+        return out;
     }
 
     /**
@@ -1850,7 +1877,7 @@
             // 只写中文：没有中文来源的番号保持原标题（不再有「日文原标题」模式）
             const want = hit && hit.zh;
             if (want && anchor.textContent.trim() !== want) {
-                setTextSafe(anchor, want);
+                setTextSafe(anchor, want, true);
                 applied++;
             }
         });
@@ -2519,7 +2546,7 @@
             const key = getavSeriesCacheKey(card.id);
             const hit = cache[key];
             if (hit && hit.zh) {
-                if (card.name.textContent.trim() !== hit.zh) setTextSafe(card.name, hit.zh);
+                if (card.name.textContent.trim() !== hit.zh) setTextSafe(card.name, hit.zh, true);
                 if (isGetavSeriesImageUsable(hit.image)) applyGetavSeriesImage(card, hit.image);
                 if (Number.isInteger(hit.count)) applyGetavSeriesCount(card, hit.count);
             }
@@ -2562,7 +2589,7 @@
                         const hit = cache[key];
                         const meta = await fetchGetavSeriesMeta(card.id, hit && hit.zh);
                         if (meta && document.contains(card.name)) {
-                            if (card.name.textContent.trim() !== meta.zh) setTextSafe(card.name, meta.zh);
+                            if (card.name.textContent.trim() !== meta.zh) setTextSafe(card.name, meta.zh, true);
                             applyGetavSeriesImage(card, meta.image);
                             if (Number.isInteger(meta.count)) applyGetavSeriesCount(card, meta.count);
                         }
@@ -4287,6 +4314,7 @@
                 const hit = nameCache[key];
                 if (hit && hit.zh) {
                     chip.textContent = hit.zh;
+                    scaleTranslatedFont(chip);
                     chip.title = original;
                     return;
                 }
@@ -4304,6 +4332,7 @@
                     const zh = freeHits[i];
                     if (zh && zh !== t.original) {
                         t.chip.textContent = zh;
+                        scaleTranslatedFont(t.chip);
                         t.chip.title = t.original;
                         nameCache[t.key] = { zh };
                         changed = true;
@@ -4319,6 +4348,7 @@
                         const zh = (zhArr[i] || '').trim();
                         if (!zh || zh === t.original) return;
                         t.chip.textContent = zh;
+                        scaleTranslatedFont(t.chip);
                         t.chip.title = t.original;
                         nameCache[t.key] = { zh, src: 'llm' };
                         llmChanged = true;
@@ -4431,6 +4461,7 @@
             const hit = nameCache[key];
             if (hit && hit.zh) {
                 node.textContent = hit.zh;
+                scaleTranslatedFont(node);
                 node.title = original;
                 return;
             }
@@ -4440,13 +4471,15 @@
         if (!todo.length) return;
         nameLinksRunning = true;
         try {
-            const zhList = await Promise.all(todo.map((t) => fetchFollowedName(t.slug)));
+            // 目录页一页 24 个演员，逐条反查内含多次跨站请求，限 3 并发避免打爆站点
+            const zhList = await mapWithLimit(todo, 3, (t) => fetchFollowedName(t.slug));
             const llmTodo = [];
             let changed = false;
             todo.forEach((t, i) => {
                 const zh = zhList[i];
                 if (zh && zh !== t.original) {
                     t.node.textContent = zh;
+                    scaleTranslatedFont(t.node);
                     t.node.title = t.original;
                     nameCache[t.key] = { zh };
                     changed = true;
@@ -4462,6 +4495,7 @@
                     const zh = (zhArr[i] || '').trim();
                     if (!zh || zh === t.original) return;
                     t.node.textContent = zh;
+                    scaleTranslatedFont(t.node);
                     t.node.title = t.original;
                     nameCache[t.key] = { zh, src: 'llm' };
                     llmChanged = true;
@@ -4490,11 +4524,13 @@
         await translate123avNameLinks([...document.querySelectorAll('a.acard[href*="/actresses/"] .acard__name')]);
     }
 
-    /** 详情页等所有页面的页脚「女演员」导航同样译为中文；演员专页的 h1 一并纳入同批，避免与标题译名争用锁 */
+    /** 所有 123AV 页面演员名的统一批处理入口：页脚导航 + 演员专页 h1 + 女演员目录卡片。
+     *  三者合并为一次调用，避免各自争用 nameLinksRunning 锁导致后跑的入口被静默跳过。 */
     async function enhance123avFooterActresses() {
         if (SITE !== '123av') return;
         const nodes = [...document.querySelectorAll('footer a[href*="/actresses/"]')];
         collect123avActressHero(nodes);
+        collect123avDirectoryNames(nodes);
         await translate123avNameLinks(nodes);
     }
 
@@ -4515,6 +4551,33 @@
         const nodes = [];
         collect123avActressHero(nodes);
         await translate123avNameLinks(nodes);
+    }
+
+    /** 女演员目录 /<lang>/actresses：卡片名是 a.actress__name（罗马音），与「我的女演员」的 .acard__name 不同 */
+    function collect123avDirectoryNames(nodes) {
+        if (!/^\/[a-z]{2}\/actresses\/?$/.test(location.pathname)) return;
+        nodes.push(...document.querySelectorAll('a.actress__name[href*="/actresses/"]'));
+    }
+
+    /** 目录页增量刷新补跑入口：只处理目录卡片，与统一批处理共用同一把锁 */
+    async function enhance123avActressDirectory() {
+        if (SITE !== '123av') return;
+        const nodes = [];
+        collect123avDirectoryNames(nodes);
+        await translate123avNameLinks(nodes);
+    }
+
+    /** 目录页的筛选/分页由 Alpine 增量刷新，新卡片出现时补跑一次 */
+    function watch123avDirectoryNames() {
+        if (SITE !== '123av' || !/^\/[a-z]{2}\/actresses\/?$/.test(location.pathname)) return;
+        const observer = new MutationObserver(() => {
+            if (document.querySelector('a.actress__name[href*="/actresses/"]:not([data-mve-original])')) {
+                observer.disconnect();
+                safe('123av-directory-names', enhance123avActressDirectory);
+            }
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        setTimeout(() => observer.disconnect(), 15000);
     }
 
     /** 列表可能由 Alpine 增量刷新，新卡片出现时补跑一次 */
@@ -4547,6 +4610,8 @@
             watch123avFollowedNames();
             [600, 2200].forEach((ms) => setTimeout(() => safe('123av-followed-names', enhance123avFollowedActresses), ms));
         }
+        // 目录卡片已并入 123av-footer-names 的统一批处理，这里只挂增量刷新观察器
+        if (/^\/[a-z]{2}\/actresses\/?$/.test(location.pathname)) watch123avDirectoryNames();
     }
 
     function initMissavUi() {
