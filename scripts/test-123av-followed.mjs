@@ -100,6 +100,19 @@ assert(await makeFetch(() => {})('nagi-hikaru') === '凪光',
 const calls = [];
 assert(await makeFetch((m) => calls.push(m))('nagi-hikaru') === '凪光' && calls.length === 0,
     '精确命中时不写错误日志');
+const fetchKaede = new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
+    'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent',
+    `${fetchSnippet}; return fetchFollowedName;`)(
+    async (url) => {
+        if (url.includes('123av.com/ja/actresses/kaede-fua')) return { status: 200, text: '<h1 class="ahero__name">楓ﾌｳｱ</h1>' };
+        if (url.includes('getav.net/ja/search')) return { status: 200, text: '<a href="/ja/stars/36">楓ふうあ</a>' };
+        if (url.includes('getav.net/zh/stars/36')) return { status: 200, text: '<h1>枫富爱女优</h1>' };
+        return { status: 404, text: '' };
+    },
+    () => {}, parse123avJaName, jaNameVariants, parseGetavJaStarId, parseGetavZhStarName,
+    async () => null, encodeURIComponent);
+assert(await fetchKaede('kaede-fua') === '枫富爱',
+    'SNOS-494 演员按楓ﾌｳｱ精确匹配 GetAV id 36 并得到枫富爱');
 
 /* ---------------- 列表替换：缓存命中、原文保留、负缓存 ---------------- */
 
@@ -125,8 +138,8 @@ function makeStubs(pathname, nodes, cache, saved) {
         scaled, concurrency,
         args: [
             '123av', { pathname }, { querySelectorAll: () => [...nodes], querySelector: () => nodes[0] || null },
-            cache, 1000, 2,
-            async (slug) => (slug === 'honjo-bell' ? '本庄铃' : null),
+            cache, 1000, 3,
+            async (slug) => ({ 'honjo-bell': '本庄铃', 'kaede-fua': '枫富爱' }[slug] || null),
             async () => [], { apiKey: '' }, () => saved.push('save'),
             (el) => scaled.push(el),
             async (items, limit, fn) => {
@@ -135,6 +148,7 @@ function makeStubs(pathname, nodes, cache, saved) {
                 for (let i = 0; i < items.length; i++) out[i] = await fn(items[i], i);
                 return out;
             },
+            2,
         ],
     };
 }
@@ -143,17 +157,22 @@ async function runEnhance(nodes, cache, which = 'enhance123avFollowedActresses',
     const stubs = makeStubs(pathname, nodes, cache, saved);
     const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL', 'NAME_MISS_VERSION',
         'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
-        'scaleTranslatedFont', 'mapWithLimit',
+        'scaleTranslatedFont', 'mapWithLimit', 'NAME_HIT_VERSION',
         `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${cnGuardSnippet} ${helperSnippet} ${enhanceSnippet}; return ${which};`)(...stubs.args);
     await fn();
     return { saved, scaled: stubs.scaled, concurrency: stubs.concurrency };
 }
 const cachedNode = makeNode('/cn/actresses/honjo-bell', 'Honjo Bell');
-await runEnhance([cachedNode], { 'actor:honjo-bell': { zh: '本庄铃' } });
+await runEnhance([cachedNode], { 'actor:honjo-bell': { zh: '本庄铃', hitVersion: 2 } });
 assert(cachedNode.textContent === '本庄铃' && cachedNode.title === 'Honjo Bell' && cachedNode.dataset.mveOriginal === 'Honjo Bell',
     '命中跨页共享缓存时直接换名，并保留原始罗马音');
+const staleActorNode = makeNode('/cn/actresses/kaede-fua', 'Kaede Fua');
+const staleActorCache = { 'actor:kaede-fua': { zh: '冬月枫' } };
+await runEnhance([staleActorNode], staleActorCache);
+assert(staleActorNode.textContent === '枫富爱' && staleActorCache['actor:kaede-fua'].hitVersion === 2,
+    '旧版罗马音频次缓存会重验，Kaede Fua 不再错配为冬月枫');
 const otherLanguageNode = makeNode('/tw/actresses/honjo-bell', 'Honjo Bell');
-await runEnhance([otherLanguageNode], { 'actor:honjo-bell': { zh: '本庄铃' } }, 'enhance123avFollowedActresses', '/tw/me/actresses');
+await runEnhance([otherLanguageNode], { 'actor:honjo-bell': { zh: '本庄铃', hitVersion: 2 } }, 'enhance123avFollowedActresses', '/tw/me/actresses');
 assert(otherLanguageNode.textContent === 'Honjo Bell' && !otherLanguageNode.dataset.mveOriginal,
     '其他语言的我的女演员页不读取缓存也不改写 DOM');
 
@@ -184,7 +203,7 @@ progressiveStubs.args[11] = async (items, limit, fn) => {
     return out;
 };
 const progressiveFn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL', 'NAME_MISS_VERSION',
-    'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache', 'scaleTranslatedFont', 'mapWithLimit',
+    'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache', 'scaleTranslatedFont', 'mapWithLimit', 'NAME_HIT_VERSION',
     `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${cnGuardSnippet} ${helperSnippet} ${enhanceSnippet}; return enhance123avFollowedActresses;`)(...progressiveStubs.args);
 await progressiveFn();
 assert(progressiveNodes[0].textContent === '本庄铃' && secondTextAfterFirst === 'Nagi Hikaru',
@@ -209,7 +228,7 @@ queueStubs.args[11] = async (items, limit, fn) => {
     return out;
 };
 queueFn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL', 'NAME_MISS_VERSION',
-    'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache', 'scaleTranslatedFont', 'mapWithLimit',
+    'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache', 'scaleTranslatedFont', 'mapWithLimit', 'NAME_HIT_VERSION',
     `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${cnGuardSnippet} ${helperSnippet} ${enhanceSnippet}; return enhance123avFollowedActresses;`)(...queueStubs.args);
 await queueFn();
 assert(queueSecond.textContent === '天马唯' && queueSecond.title === 'Yui Tenma',
@@ -220,7 +239,7 @@ await runEnhance([oldMissNode], { 'actor:honjo-bell': { miss: Date.now() } });
 assert(oldMissNode.textContent === '本庄铃', '旧版无策略编号的负缓存不会挡住新版重试');
 
 const footerNode = makeNode('/cn/actresses/honjo-bell', 'Honjo Bell');
-await runEnhance([footerNode], { 'actor:honjo-bell': { zh: '本庄铃' } }, 'enhance123avFooterActresses');
+await runEnhance([footerNode], { 'actor:honjo-bell': { zh: '本庄铃', hitVersion: 2 } }, 'enhance123avFooterActresses');
 assert(footerNode.textContent === '本庄铃' && footerNode.title === 'Honjo Bell',
     '详情页等页面的页脚演员导航也复用同一缓存译为中文');
 
@@ -251,14 +270,14 @@ async function runHero(pathname, cache, heroNode) {
     const stubs = makeStubs(pathname, [heroNode], cache, saved);
     const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL', 'NAME_MISS_VERSION',
         'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
-        'scaleTranslatedFont', 'mapWithLimit',
+        'scaleTranslatedFont', 'mapWithLimit', 'NAME_HIT_VERSION',
         `let lastError = null; let safe = () => {}; ${cnGuardSnippet} ${helperSnippet} ${heroSnippet}; return enhance123avActressHero;`)(...stubs.args);
     await fn();
     return saved;
 }
 
 const heroNode = makeHeroNode('Honjo Bell');
-await runHero('/cn/actresses/honjo-bell', { 'actor:honjo-bell': { zh: '本庄铃' } }, heroNode);
+await runHero('/cn/actresses/honjo-bell', { 'actor:honjo-bell': { zh: '本庄铃', hitVersion: 2 } }, heroNode);
 assert(heroNode.textContent === '本庄铃' && heroNode.title === 'Honjo Bell' &&
     heroNode.dataset.mveSlug === 'honjo-bell' && heroNode.dataset.mveOriginal === 'Honjo Bell',
     '演员专页 h1 命中跨页缓存后换成中文名，slug/原名写入 dataset');
@@ -274,7 +293,7 @@ await runHero('/cn/me/actresses', {}, heroSkipped);
 assert(heroSkipped.textContent === 'Honjo Bell' && !heroSkipped.dataset.mveSlug,
     '/me/actresses 等非演员专页不触发标题译名');
 const heroOtherLanguage = makeHeroNode('Honjo Bell');
-await runHero('/tw/actresses/honjo-bell', { 'actor:honjo-bell': { zh: '本庄铃' } }, heroOtherLanguage);
+await runHero('/tw/actresses/honjo-bell', { 'actor:honjo-bell': { zh: '本庄铃', hitVersion: 2 } }, heroOtherLanguage);
 assert(heroOtherLanguage.textContent === 'Honjo Bell' && !heroOtherLanguage.dataset.mveSlug,
     '其他语言演员专页不触发标题译名');
 
@@ -297,13 +316,13 @@ async function runDirectory(pathname, nodes, cache) {
     const stubs = makeStubs(pathname, nodes, cache, saved);
     const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL', 'NAME_MISS_VERSION',
         'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
-        'scaleTranslatedFont', 'mapWithLimit',
+        'scaleTranslatedFont', 'mapWithLimit', 'NAME_HIT_VERSION',
         `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${cnGuardSnippet} ${helperSnippet} ${dirSnippet}; return enhance123avActressDirectory;`)(...stubs.args);
     await fn();
     return { saved, scaled: stubs.scaled, concurrency: stubs.concurrency };
 }
 const dirNode = makeNode('/cn/actresses/yui-hatano', 'Yui Hatano');
-await runDirectory('/cn/actresses', [dirNode], { 'actor:yui-hatano': { zh: '波多野结衣' } });
+await runDirectory('/cn/actresses', [dirNode], { 'actor:yui-hatano': { zh: '波多野结衣', hitVersion: 2 } });
 assert(dirNode.textContent === '波多野结衣' && dirNode.title === 'Yui Hatano',
     '目录页卡片名命中缓存后换成中文并保留罗马音');
 
@@ -312,10 +331,10 @@ const dirRes = await runDirectory('/cn/actresses', [dirFresh], {});
 assert(dirFresh.textContent === '本庄铃' && dirRes.concurrency[0].limit === 3,
     '目录页 24 卡片规模仍走并发上限 3');
 const dirSkipped = makeNode('/cn/actresses/honjo-bell', 'Honjo Bell');
-await runDirectory('/cn/actresses/honjo-bell', [dirSkipped], { 'actor:honjo-bell': { zh: '本庄铃' } });
+await runDirectory('/cn/actresses/honjo-bell', [dirSkipped], { 'actor:honjo-bell': { zh: '本庄铃', hitVersion: 2 } });
 assert(dirSkipped.textContent === 'Honjo Bell', '演员专页不触发目录页译名');
 const dirOtherLanguage = makeNode('/tw/actresses/yui-hatano', 'Yui Hatano');
-await runDirectory('/tw/actresses', [dirOtherLanguage], { 'actor:yui-hatano': { zh: '波多野结衣' } });
+await runDirectory('/tw/actresses', [dirOtherLanguage], { 'actor:yui-hatano': { zh: '波多野结衣', hitVersion: 2 } });
 assert(dirOtherLanguage.textContent === 'Yui Hatano', '其他语言目录页不触发译名');
 
 /* ---------------- 译文文字字号缩放 0.75 倍 ---------------- */

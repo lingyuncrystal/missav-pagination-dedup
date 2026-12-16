@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.10
+// @version      4.0.31-dev.11
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员/制作商中文名、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名；除 123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示外，译文文字统一缩至原字号 0.75 倍。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -4235,8 +4235,14 @@
      */
     const NAME_CACHE_KEY = 'nameCache';
     const NAME_MISS_TTL = 7 * 24 * 3600 * 1000;
-    // 制作商新增日文详情精确源：旧版负缓存不能挡住新版首次重试。
-    const NAME_MISS_VERSION = 2;
+    // 演员改用日文原名精确匹配：旧版罗马音频次缓存可能错配，须重验一次。
+    const NAME_HIT_VERSION = 2;
+    // 制作商新增日文详情精确源与 S1 品牌别名：旧版负缓存不能挡住新版首次重试。
+    const NAME_MISS_VERSION = 3;
+    // 无汉字原名的品牌不能靠“含汉字”过滤硬取；仅收录有可靠通行中文名的别名。
+    const MAKER_NAME_ALIASES = {
+        's1-number-one-style': '艾斯万（S1）',
+    };
     let nameCache = {};
     try {
         const nameRaw = hasGM ? GM_getValue(NAME_CACHE_KEY, null) : localStorage.getItem('mve-namecache');
@@ -4373,7 +4379,7 @@
             if (!slug || !original) return;
             const key = kind + ':' + slug;
             const hit = nameCache[key];
-            if (hit && hit.zh) {
+            if (hit && hit.zh && hit.hitVersion === NAME_HIT_VERSION) {
                 chip.textContent = hit.zh;
                 scaleTranslatedFont(chip);
                 chip.title = original;
@@ -4386,15 +4392,20 @@
         namesRunning = true;
         try {
             const llmTodo = [];
-            // 每个名字查到就立即写回，不再等整批最慢请求；制作商先读 123AV 日文详情准确原名。
+            // 每个名字查到就立即写回；演员和列表一样走日文原名精确匹配，避免罗马音同名片段错配。
             await Promise.all(todo.map(async (t) => {
-                let zh = t.kind === 'maker' ? await fetch123avMakerName(t.slug) : '';
-                if (!zh) zh = await fetchGetavName(t.slug, t.kind);
+                let zh = '';
+                if (t.kind === 'maker') {
+                    zh = MAKER_NAME_ALIASES[t.slug] || await fetch123avMakerName(t.slug);
+                } else {
+                    zh = await fetchFollowedName(t.slug);
+                }
+                if (!zh && t.kind === 'maker') zh = await fetchGetavName(t.slug, t.kind);
                 if (zh && zh !== t.original) {
                     t.chip.textContent = zh;
                     scaleTranslatedFont(t.chip);
                     t.chip.title = t.original;
-                    nameCache[t.key] = { zh };
+                    nameCache[t.key] = { zh, hitVersion: NAME_HIT_VERSION };
                     saveNameCache();
                 } else {
                     llmTodo.push(t);
@@ -4409,7 +4420,7 @@
                     t.chip.textContent = zh;
                     scaleTranslatedFont(t.chip);
                     t.chip.title = t.original;
-                    nameCache[t.key] = { zh, src: 'llm' };
+                    nameCache[t.key] = { zh, src: 'llm', hitVersion: NAME_HIT_VERSION };
                     llmChanged = true;
                 });
                 if (llmChanged) saveNameCache();
@@ -4529,7 +4540,7 @@
                     node.dataset.mveOriginal = original;
                     const key = 'actor:' + slug;
                     const hit = nameCache[key];
-                    if (hit && hit.zh) {
+                    if (hit && hit.zh && hit.hitVersion === NAME_HIT_VERSION) {
                         node.textContent = hit.zh;
                         scaleTranslatedFont(node);
                         node.title = original;
@@ -4547,7 +4558,7 @@
                         t.node.textContent = zh;
                         scaleTranslatedFont(t.node);
                         t.node.title = t.original;
-                        nameCache[t.key] = { zh };
+                        nameCache[t.key] = { zh, hitVersion: NAME_HIT_VERSION };
                         saveNameCache();
                     } else {
                         llmTodo.push(t);
@@ -4563,7 +4574,7 @@
                         t.node.textContent = zh;
                         scaleTranslatedFont(t.node);
                         t.node.title = t.original;
-                        nameCache[t.key] = { zh, src: 'llm' };
+                        nameCache[t.key] = { zh, src: 'llm', hitVersion: NAME_HIT_VERSION };
                         llmChanged = true;
                     });
                     if (llmChanged) saveNameCache();

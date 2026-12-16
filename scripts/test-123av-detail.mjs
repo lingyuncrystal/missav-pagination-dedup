@@ -125,6 +125,8 @@ assert(parse123avMakerName(makerJaHtml, 'sex-agentmousouzoku') === '妄想族',
     '123AV 日文详情按制作商链接精确提取中文原名');
 assert(parse123avMakerName('<a href="/ja/makers/premium">Premium</a>', 'premium') === '',
     '纯英文制作商不误判为中文');
+assert(parse123avMakerName('<a href="/ja/makers/s1-number-one-style">ｴｽﾜﾝ ﾅﾝﾊﾞｰﾜﾝｽﾀｲﾙ</a>', 's1-number-one-style') === '',
+    'S1 日文详情只有片假名，不伪造成汉字译名');
 assert(parse123avMakerName(makerJaHtml, 'other-maker') === '', '制作商 slug 不匹配时拒绝取错名字');
 
 /* ---------------- 译名流程：免费源优先、Key 兜底 ---------------- */
@@ -136,10 +138,17 @@ assert(source.includes('if (!names.length || !config.apiKey) return [];'),
 assert(/有通行中文译名用通行译名/.test(source) && /Mousouzoku→妄想族/.test(source),
     '大模型提示词包含演员与制作商的通行译名规则');
 assert(source.includes('chip.title = original'), '替换后 title 保留原名供核对');
-assert(source.includes("t.kind === 'maker' ? await fetch123avMakerName(t.slug)"),
-    '制作商优先读取 123AV 日文详情，再回退 GetAV 搜索');
-assert(source.includes('hit.missVersion === NAME_MISS_VERSION') && source.includes('missVersion: NAME_MISS_VERSION'),
-    '负缓存带策略版本，旧失败记录不会挡住新版首次重试');
+assert(source.includes('MAKER_NAME_ALIASES[t.slug] || await fetch123avMakerName(t.slug)'),
+    '制作商先核对可靠品牌别名，再读取 123AV 日文详情');
+assert(source.includes("'s1-number-one-style': '艾斯万（S1）'"),
+    'S1 Number One Style 使用通行中文名艾斯万并保留 S1 识别');
+assert(source.includes('zh = await fetchFollowedName(t.slug)'),
+    '详情演员改用日文原名精确匹配，不再直接使用罗马音频次结果');
+assert(source.includes('hit.hitVersion === NAME_HIT_VERSION') && source.includes('hitVersion: NAME_HIT_VERSION'),
+    '旧版演员正缓存按策略版本重验，避免持续复用错配译名');
+assert(source.includes('hit.missVersion === NAME_MISS_VERSION') && source.includes('missVersion: NAME_MISS_VERSION') &&
+    source.includes('const NAME_MISS_VERSION = 3;'),
+    '负缓存带策略版本，dev.10 的 S1 未收录记录不会挡住品牌别名重试');
 assert(source.includes('let namesRerun = false;') && source.includes("safe('123av-names-rerun', enhance123avNames)"),
     '详情查询期间发生 DOM 重建时自动补跑，不静默丢任务');
 assert(source.includes("return /\\/(?:actresses?|actors?|stars?|makers?|studios?)\\//i.test(href);"),
