@@ -129,6 +129,21 @@ assert(parse123avMakerName('<a href="/ja/makers/s1-number-one-style">ｴｽﾜ�
     'S1 日文详情只有片假名，不伪造成汉字译名');
 assert(parse123avMakerName(makerJaHtml, 'other-maker') === '', '制作商 slug 不匹配时拒绝取错名字');
 
+const localGetSnippet = extractFunction('    async function httpGet123avPage(url)', '    /** 123AV 日文详情会把制作商');
+let nativeCalls = 0;
+let gmCalls = 0;
+const localGet = new Function('fetch', 'httpGet', 'log', `${localGetSnippet}; return httpGet123avPage;`)(
+    async () => { nativeCalls++; return { status: 200, text: async () => '<h1>演员</h1>' }; },
+    async () => { gmCalls++; return { status: 200, text: 'GM 回退' }; }, () => {});
+const localRes = await localGet('https://123av.com/ja/actresses/momoe-horikita');
+assert(localRes.text === '<h1>演员</h1>' && nativeCalls === 1 && gmCalls === 0,
+    '123AV 日文页优先走原生同源请求，兼容 Alook 且不再调用 GM 同源请求');
+const fallbackGet = new Function('fetch', 'httpGet', 'log', `${localGetSnippet}; return httpGet123avPage;`)(
+    async () => { throw new Error('原生请求失败'); },
+    async () => ({ status: 200, text: 'GM 回退' }), () => {});
+assert((await fallbackGet('https://123av.com/ja/actresses/momoe-horikita')).text === 'GM 回退',
+    '原生同源请求异常时仍可回退 GM，其他脚本管理器不受影响');
+
 /* ---------------- 译名流程：免费源优先、Key 兜底 ---------------- */
 
 assert(source.includes("const url = 'https://getav.net/zh/search?q=' + encodeURIComponent(term);"),
@@ -149,8 +164,8 @@ assert(source.includes("'kaede-fua': '枫富爱'") && source.includes('ACTOR_NAM
 assert(source.includes('hit.hitVersion === NAME_HIT_VERSION') && source.includes('hitVersion: NAME_HIT_VERSION'),
     '旧版演员正缓存按策略版本重验，避免持续复用错配译名');
 assert(source.includes('hit.missVersion === NAME_MISS_VERSION') && source.includes('missVersion: NAME_MISS_VERSION') &&
-    source.includes('const NAME_MISS_VERSION = 3;'),
-    '负缓存带策略版本，dev.10 的 S1 未收录记录不会挡住品牌别名重试');
+    source.includes('const NAME_MISS_VERSION = 4;'),
+    '负缓存带策略版本，Alook 原生同源请求修复后旧失败记录会自动重试');
 assert(source.includes('let namesRerun = false;') && source.includes("safe('123av-names-rerun', enhance123avNames)"),
     '详情查询期间发生 DOM 重建时自动补跑，不静默丢任务');
 assert(source.includes("return /\\/(?:actresses?|actors?|stars?|makers?|studios?)\\//i.test(href);"),

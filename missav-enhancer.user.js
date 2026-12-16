@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.12
+// @version      4.0.31-dev.13
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员/制作商中文名、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名；除 123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示外，译文文字统一缩至原字号 0.75 倍。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -4238,7 +4238,7 @@
     // 演员改用日文原名精确匹配：旧版罗马音频次缓存可能错配，须重验一次。
     const NAME_HIT_VERSION = 2;
     // 制作商新增日文详情精确源与 S1 品牌别名：旧版负缓存不能挡住新版首次重试。
-    const NAME_MISS_VERSION = 3;
+    const NAME_MISS_VERSION = 4;
     // 已人工核实的演员名可直接本地命中，避免手机端跨站反查失败时一直显示原文。
     const ACTOR_NAME_ALIASES = {
         'kaede-fua': '枫富爱',
@@ -4297,6 +4297,17 @@
         }
     }
 
+    /** 123AV 自己的日文页优先走原生同源 fetch：Alook 的 GM 同源请求可能失败，GetAV 跨站仍走 GM。 */
+    async function httpGet123avPage(url) {
+        try {
+            const res = await fetch(url, { credentials: 'include' });
+            return { status: res.status, text: await res.text() };
+        } catch (e) {
+            log('123AV 原生同源读取失败，回退 GM ' + url, e);
+            return httpGet(url);
+        }
+    }
+
     /** 123AV 日文详情会把制作商写成「Sex Agent/妄想族」等原名，直接按同一 chip 链接精确提取。 */
     function parse123avMakerName(html, slug) {
         if (!html || !slug) return '';
@@ -4317,7 +4328,7 @@
         const raw = (location.pathname.split('/').filter(Boolean).pop() || '').toLowerCase();
         if (!raw || !/\d/.test(raw)) return '';
         try {
-            const res = await httpGet('https://123av.com/ja/v/' + encodeURIComponent(raw));
+            const res = await httpGet123avPage('https://123av.com/ja/v/' + encodeURIComponent(raw));
             if (res.status < 200 || res.status >= 300) return '';
             return parse123avMakerName(res.text, slug);
         } catch (e) {
@@ -4501,7 +4512,7 @@
         if (alias) return alias;
         let ja = '';
         try {
-            const res = await httpGet('https://123av.com/ja/actresses/' + encodeURIComponent(slug));
+            const res = await httpGet123avPage('https://123av.com/ja/actresses/' + encodeURIComponent(slug));
             if (res.status >= 200 && res.status < 300) ja = parse123avJaName(res.text);
         } catch (e) { log('123AV 日文演员页读取失败 ' + slug, e); }
         if (ja) {

@@ -82,18 +82,17 @@ assert(parseGetavZhStarName('<h1>Yua Mikami女优</h1>') === '', '非汉字结�
 
 const fetchSnippet = extractFunction('    async function fetchFollowedName(slug)', '    let nameLinksRunning = false;');
 function makeFetch(log) {
+    const get = async (url) => {
+        if (url.includes('123av.com/ja/actresses/')) return { status: 200, text: '<h1 class="ahero__name">凪ﾋｶﾙ</h1>' };
+        if (url.includes('getav.net/ja/search')) return { status: 200, text: jaSearchHtml };
+        if (url.includes('getav.net/zh/stars/9')) return { status: 200, text: '<h1>凪光女优</h1>' };
+        return { status: 404, text: '' };
+    };
     return new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
-        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'ACTOR_NAME_ALIASES',
+        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'ACTOR_NAME_ALIASES', 'httpGet123avPage',
         `${fetchSnippet}; return fetchFollowedName;`)(
-        async (url) => {
-            if (url.includes('123av.com/ja/actresses/')) return { status: 200, text: '<h1 class="ahero__name">凪ﾋｶﾙ</h1>' };
-            if (url.includes('getav.net/ja/search')) return { status: 200, text: jaSearchHtml };
-            if (url.includes('getav.net/zh/stars/9')) return { status: 200, text: '<h1>凪光女优</h1>' };
-            return { status: 404, text: '' };
-        },
-        log, parse123avJaName, jaNameVariants, parseGetavJaStarId, parseGetavZhStarName,
-        async () => '兜底罗马音名',
-        encodeURIComponent, { 'kaede-fua': '枫富爱' });
+        get, log, parse123avJaName, jaNameVariants, parseGetavJaStarId, parseGetavZhStarName,
+        async () => '兜底罗马音名', encodeURIComponent, { 'kaede-fua': '枫富爱' }, get);
 }
 assert(await makeFetch(() => {})('nagi-hikaru') === '凪光',
     '日文名经 GetAV 日文搜索精确定位后取回中文名');
@@ -101,18 +100,18 @@ const calls = [];
 assert(await makeFetch((m) => calls.push(m))('nagi-hikaru') === '凪光' && calls.length === 0,
     '精确命中时不写错误日志');
 let kaedeRequests = 0;
+const kaedeGet = async (url) => {
+    kaedeRequests++;
+    if (url.includes('123av.com/ja/actresses/kaede-fua')) return { status: 200, text: '<h1 class="ahero__name">楓ﾌｳｱ</h1>' };
+    if (url.includes('getav.net/ja/search')) return { status: 200, text: '<a href="/ja/stars/36">楓ふうあ</a>' };
+    if (url.includes('getav.net/zh/stars/36')) return { status: 200, text: '<h1>枫富爱女优</h1>' };
+    return { status: 404, text: '' };
+};
 const fetchKaede = new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
-    'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'ACTOR_NAME_ALIASES',
+    'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'ACTOR_NAME_ALIASES', 'httpGet123avPage',
     `${fetchSnippet}; return fetchFollowedName;`)(
-    async (url) => {
-        kaedeRequests++;
-        if (url.includes('123av.com/ja/actresses/kaede-fua')) return { status: 200, text: '<h1 class="ahero__name">楓ﾌｳｱ</h1>' };
-        if (url.includes('getav.net/ja/search')) return { status: 200, text: '<a href="/ja/stars/36">楓ふうあ</a>' };
-        if (url.includes('getav.net/zh/stars/36')) return { status: 200, text: '<h1>枫富爱女优</h1>' };
-        return { status: 404, text: '' };
-    },
-    () => {}, parse123avJaName, jaNameVariants, parseGetavJaStarId, parseGetavZhStarName,
-    async () => null, encodeURIComponent, { 'kaede-fua': '枫富爱' });
+    kaedeGet, () => {}, parse123avJaName, jaNameVariants, parseGetavJaStarId, parseGetavZhStarName,
+    async () => null, encodeURIComponent, { 'kaede-fua': '枫富爱' }, kaedeGet);
 assert(await fetchKaede('kaede-fua') === '枫富爱' && kaedeRequests === 0,
     'SNOS-494 演员使用已核实的本地别名枫富爱，手机端无需跨站请求');
 
@@ -140,7 +139,7 @@ function makeStubs(pathname, nodes, cache, saved) {
         scaled, concurrency,
         args: [
             '123av', { pathname }, { querySelectorAll: () => [...nodes], querySelector: () => nodes[0] || null },
-            cache, 1000, 3,
+            cache, 1000, 4,
             async (slug) => ({ 'honjo-bell': '本庄铃', 'kaede-fua': '枫富爱' }[slug] || null),
             async () => [], { apiKey: '' }, () => saved.push('save'),
             (el) => scaled.push(el),
