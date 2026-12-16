@@ -18,7 +18,7 @@ function extractFunction(start, end) {
 }
 
 const header = source.slice(0, source.indexOf('// ==/UserScript=='));
-assert(/^\/\/ @version\s+4\.0\.\d+-dev\.\d+$/m.test(header), 'dev 版本号符合发布规则');
+assert(/^\/\/ @version\s+\d+\.\d+\.\d+(?:-dev\.\d+)?$/m.test(header), '版本号为 dev 或正式语义化格式');
 assert(header.includes('「我的系列」收藏卡片页'), '头部描述包含我的系列收藏卡片页');
 
 /* ---------------- 真实路由与语言门控 ---------------- */

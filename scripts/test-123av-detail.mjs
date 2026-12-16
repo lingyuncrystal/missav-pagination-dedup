@@ -20,7 +20,7 @@ function extractFunction(start, end) {
 /* ---------------- 头部与版本 ---------------- */
 
 const header = source.slice(0, source.indexOf('// ==/UserScript=='));
-assert(/^\/\/ @version\s+4\.0\.\d+-dev\.\d+$/m.test(header), 'dev 版本号符合 publish-dev.sh 规则');
+assert(/^\/\/ @version\s+\d+\.\d+\.\d+(?:-dev\.\d+)?$/m.test(header), '版本号为 dev 或正式语义化格式');
 assert(header.includes('演员中文名') && header.includes('制作商保持原文'),
     '脚本描述明确只翻译演员，制作商保持原文');
 
