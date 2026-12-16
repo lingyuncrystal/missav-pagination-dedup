@@ -80,7 +80,7 @@ assert(parseGetavZhStarName('<h1>Yua Mikami女优</h1>') === '', '非汉字结�
 
 /* ---------------- 反查流程：日文原名精确定位 + 罗马音兜底 ---------------- */
 
-const fetchSnippet = extractFunction('    async function fetchFollowedName(slug)', '    let nameLinksRunning = false;');
+const fetchSnippet = extractFunction('    async function fetchFollowedName(slug)', '    const followedNameInFlight = new Map();');
 function makeFetch(log) {
     const get = async (url) => {
         if (url.includes('123av.com/ja/actresses/')) return { status: 200, text: '<h1 class="ahero__name">凪ﾋｶﾙ</h1>' };
@@ -134,7 +134,7 @@ assert(await definiteMissFetch('not-found') === null, '明确的 404 与正常�
 
 /* ---------------- 列表替换：缓存命中、原文保留、负缓存 ---------------- */
 
-const helperSnippet = extractFunction('    const nameRetryCounts = new WeakMap();', '    async function enhance123avFollowedActresses()');
+const helperSnippet = extractFunction('    // 同一个演员的并发补跑共享一个 Promise；', '    async function enhance123avFollowedActresses()');
 const enhanceSnippet = extractFunction('    async function enhance123avFollowedActresses()', '    /** 收藏演员列表同样持续监听');
 assert(source.includes("document.querySelectorAll('footer a[href*=\"/actresses/\"]')"),
     '页脚演员导航是独立采集目标');
@@ -253,6 +253,55 @@ queueFn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_T
 await queueFn();
 assert(queueSecond.textContent === '天马唯' && queueSecond.title === 'Yui Tenma',
     '查询期间新增的姓名节点进入下一轮队列并完成翻译');
+
+// 旧页面有一个请求永久 pending 时，新页面的缓存和新查询都不能被全局锁拖住。
+const blockedOldNode = makeNode('/cn/actresses/old-stuck', 'Old Stuck');
+const blockedCachedNode = makeNode('/cn/actresses/kaede-fua', 'Kaede Fua');
+const blockedFreshNode = makeNode('/cn/actresses/honjo-bell', 'Honjo Bell');
+const blockedVisibleNodes = [blockedOldNode];
+const blockedCache = { 'actor:kaede-fua': { zh: '枫富爱', hitVersion: 2 } };
+const blockedStubs = makeStubs('/cn/actresses', blockedVisibleNodes, blockedCache, []);
+let releaseOldRequest;
+const oldRequest = new Promise((resolve) => { releaseOldRequest = resolve; });
+blockedStubs.args[6] = async (slug) => {
+    if (slug === 'old-stuck') return oldRequest;
+    return { 'honjo-bell': '本庄铃', 'kaede-fua': '枫富爱' }[slug] || null;
+};
+const blockedFn = createEnhance(blockedStubs, 'enhance123avActressDirectory');
+const blockedOldPromise = blockedFn();
+await Promise.resolve();
+blockedVisibleNodes.splice(0, 1, blockedCachedNode);
+await blockedFn();
+assert(blockedCachedNode.textContent === '枫富爱' && blockedCachedNode.title === 'Kaede Fua',
+    '旧请求 pending 时，新页面缓存命中仍同步显示，不等待旧请求超时');
+blockedVisibleNodes.splice(0, 1, blockedFreshNode);
+await blockedFn();
+assert(blockedFreshNode.textContent === '本庄铃' && blockedFreshNode.title === 'Honjo Bell',
+    '旧请求 pending 时，新页面未命中演员也能独立查询并写回');
+blockedOldNode.isConnected = false;
+releaseOldRequest('旧页演员');
+await blockedOldPromise;
+assert(blockedOldNode.textContent === 'Old Stuck' && blockedCache['actor:old-stuck'].zh === '旧页演员',
+    '旧页面结果可写共享缓存，但不再改写已脱离文档的节点');
+
+const dedupFirstNode = makeNode('/cn/actresses/yui-tenma', 'Yui Tenma');
+const dedupSecondNode = makeNode('/cn/actresses/yui-tenma', 'Yui Tenma');
+const dedupVisibleNodes = [dedupFirstNode];
+const dedupStubs = makeStubs('/cn/actresses', dedupVisibleNodes, {}, []);
+let dedupCalls = 0;
+let releaseDedupRequest;
+const dedupRequest = new Promise((resolve) => { releaseDedupRequest = resolve; });
+dedupStubs.args[6] = async () => { dedupCalls++; return dedupRequest; };
+const dedupFn = createEnhance(dedupStubs, 'enhance123avActressDirectory');
+const dedupFirstPromise = dedupFn();
+dedupVisibleNodes.splice(0, 1, dedupSecondNode);
+const dedupSecondPromise = dedupFn();
+await Promise.resolve();
+assert(dedupCalls === 1, '不同页面补跑同一演员时合并在途请求，不重复发网络查询');
+releaseDedupRequest('天马唯');
+await Promise.all([dedupFirstPromise, dedupSecondPromise]);
+assert(dedupFirstNode.textContent === '天马唯' && dedupSecondNode.textContent === '天马唯',
+    '共享请求完成后，两个页面的同名节点都能收到译名');
 
 const transientNodes = [
     makeNode('/cn/actresses/honjo-bell', 'Honjo Bell'),

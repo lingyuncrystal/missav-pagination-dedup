@@ -219,9 +219,9 @@ assert(source.includes('if (!names.length || !config.apiKey) return [];'),
 assert(/有通行中文译名用通行译名/.test(source) && !source.includes('Mousouzoku→妄想族'),
     '大模型提示词只处理演员，不再包含制作商规则');
 assert(source.includes('chip.title = original'), '替换后 title 保留原名供核对');
-assert(source.includes('fetchGetavDetailActresses(todo.map((t) => t.slug))') &&
-    source.includes('detailNames.get(t.slug) || await fetchFollowedName(t.slug)'),
-    '详情演员先用影片级通用链，未可靠命中才回退日文原名精确链');
+assert(source.includes('fetchGetavDetailActressesShared(todo.map((t) => t.slug))') &&
+    source.includes('detailNames.get(t.slug) || await fetchFollowedNameShared(t.slug)'),
+    '详情演员先用影片级通用链，未可靠命中才回退日文原名精确链，并合并重复请求');
 assert(!source.includes('ACTOR_NAME_ALIASES') && !source.includes('MAKER_NAME_ALIASES') &&
     !source.includes('fetch123avMakerName') && !source.includes('parse123avMakerName'),
     '删除个别演员别名和全部制作商翻译分支');
@@ -230,11 +230,70 @@ assert(source.includes('hit.hitVersion === NAME_HIT_VERSION') && source.includes
 assert(source.includes('hit.missVersion === NAME_MISS_VERSION') && source.includes('missVersion: NAME_MISS_VERSION') &&
     source.includes('const NAME_MISS_VERSION = 6;'),
     '负缓存升至 6，旧版误记的网络失败会自动重试');
-assert(source.includes('let namesRerun = false;') && source.includes("safe('123av-names-rerun', enhance123avNames)"),
-    '详情查询期间发生 DOM 重建时自动补跑，不静默丢任务');
+assert(source.includes('const detailNamesInFlight = new Map();') &&
+    source.includes('const followedNameInFlight = new Map();') &&
+    !source.includes('let namesRunning = false;') && !source.includes('let nameLinksRunning = false;'),
+    '详情与列表移除跨页全局锁，同影片或同演员的重复请求仍共享 Promise');
 assert(source.includes("return /\\/(?:actresses?|actors?|stars?)\\//i.test(href);") &&
     !source.includes('actresses?|actors?|stars?|makers?|studios?'),
     '只采集演员 chip，制作商、类别与标签保持原文');
 assert(source.includes("safe('123av-names', enhance123avNames)"), '译名增强纳入定时调度并带容错');
+
+/* ---------------- 跨详情页导航：旧请求不能挡住缓存或新页面 ---------------- */
+
+const detailNamesEnhanceSnippet = extractFunction(
+    '    async function enhance123avNames()',
+    '    /* ---------------- 123AV「我的女演员」'
+);
+function makeDetailChip(slug, text) {
+    return {
+        dataset: {}, title: '', textContent: text,
+        getAttribute: () => `/cn/actresses/${slug}`,
+    };
+}
+const detailOldChip = makeDetailChip('old-stuck', 'Old Stuck');
+const detailCachedChip = makeDetailChip('kaede-fua', 'Kaede Fua');
+const detailFreshChip = makeDetailChip('new-face', 'New Face');
+const detailVisibleChips = [detailOldChip];
+const detailSharedCache = { 'actor:kaede-fua': { zh: '枫富爱', hitVersion: 2 } };
+let releaseDetailRequest;
+const detailOldRequest = new Promise((resolve) => { releaseDetailRequest = resolve; });
+const detailDocument = {
+    querySelector: (selector) => (selector === 'h1.watch__title' ? {} : null),
+    querySelectorAll: () => [...detailVisibleChips],
+};
+const runDetailNames = new Function(
+    'is123avCnPage', 'document', 'nameCache', 'NAME_HIT_VERSION', 'NAME_MISS_TTL', 'NAME_MISS_VERSION',
+    'restoreTranslatedFont', 'fetchGetavDetailActresses', 'fetchFollowedName', 'translateNamesBatch',
+    'config', 'saveNameCache', 'nameSearchTerm', 'shouldRetry123avName',
+    `let namesRunning = false; let namesRerun = false; let lastError = null;
+     const log = () => {}; const safe = () => {};
+     const fetchGetavDetailActressesShared = fetchGetavDetailActresses;
+     const fetchFollowedNameShared = fetchFollowedName;
+     ${detailNamesEnhanceSnippet}; return enhance123avNames;`
+)(
+    () => true, detailDocument, detailSharedCache, 2, 1000, 6, () => {},
+    async (slugs) => {
+        if (slugs.includes('old-stuck')) return detailOldRequest;
+        if (slugs.includes('new-face')) return new Map([['new-face', '新演员']]);
+        return new Map();
+    },
+    async () => null, async () => [], { apiKey: '' }, () => {}, (slug) => slug, () => false
+);
+const detailOldPromise = runDetailNames();
+await Promise.resolve();
+detailVisibleChips.splice(0, 1, detailCachedChip);
+await runDetailNames();
+assert(detailCachedChip.textContent === '枫富爱' && detailCachedChip.title === 'Kaede Fua',
+    '详情旧请求 pending 时，新详情页缓存命中立即显示');
+detailVisibleChips.splice(0, 1, detailFreshChip);
+await runDetailNames();
+assert(detailFreshChip.textContent === '新演员' && detailFreshChip.title === 'New Face',
+    '详情旧请求 pending 时，新详情页独立查询并完成写回');
+detailOldChip.isConnected = false;
+releaseDetailRequest(new Map([['old-stuck', '旧页演员']]));
+await detailOldPromise;
+assert(detailOldChip.textContent === 'Old Stuck' && detailSharedCache['actor:old-stuck'].zh === '旧页演员',
+    '详情旧页结果只更新共享缓存，不写回已移除的旧 chip');
 
 console.log('123AV 详情增强与影片级演员译名单测全部通过');
