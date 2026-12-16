@@ -144,6 +144,8 @@ assert(source.includes("'s1-number-one-style': '艾斯万（S1）'"),
     'S1 Number One Style 使用通行中文名艾斯万并保留 S1 识别');
 assert(source.includes('zh = await fetchFollowedName(t.slug)'),
     '详情演员改用日文原名精确匹配，不再直接使用罗马音频次结果');
+assert(source.includes("'kaede-fua': '枫富爱'") && source.includes('ACTOR_NAME_ALIASES[slug]'),
+    'Kaede Fua 使用已核实的本地别名，避免手机跨站反查失败时显示原文');
 assert(source.includes('hit.hitVersion === NAME_HIT_VERSION') && source.includes('hitVersion: NAME_HIT_VERSION'),
     '旧版演员正缓存按策略版本重验，避免持续复用错配译名');
 assert(source.includes('hit.missVersion === NAME_MISS_VERSION') && source.includes('missVersion: NAME_MISS_VERSION') &&

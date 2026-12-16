@@ -83,7 +83,7 @@ assert(parseGetavZhStarName('<h1>Yua Mikami女优</h1>') === '', '非汉字结�
 const fetchSnippet = extractFunction('    async function fetchFollowedName(slug)', '    let nameLinksRunning = false;');
 function makeFetch(log) {
     return new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
-        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent',
+        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'ACTOR_NAME_ALIASES',
         `${fetchSnippet}; return fetchFollowedName;`)(
         async (url) => {
             if (url.includes('123av.com/ja/actresses/')) return { status: 200, text: '<h1 class="ahero__name">凪ﾋｶﾙ</h1>' };
@@ -93,26 +93,28 @@ function makeFetch(log) {
         },
         log, parse123avJaName, jaNameVariants, parseGetavJaStarId, parseGetavZhStarName,
         async () => '兜底罗马音名',
-        encodeURIComponent);
+        encodeURIComponent, { 'kaede-fua': '枫富爱' });
 }
 assert(await makeFetch(() => {})('nagi-hikaru') === '凪光',
     '日文名经 GetAV 日文搜索精确定位后取回中文名');
 const calls = [];
 assert(await makeFetch((m) => calls.push(m))('nagi-hikaru') === '凪光' && calls.length === 0,
     '精确命中时不写错误日志');
+let kaedeRequests = 0;
 const fetchKaede = new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
-    'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent',
+    'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'ACTOR_NAME_ALIASES',
     `${fetchSnippet}; return fetchFollowedName;`)(
     async (url) => {
+        kaedeRequests++;
         if (url.includes('123av.com/ja/actresses/kaede-fua')) return { status: 200, text: '<h1 class="ahero__name">楓ﾌｳｱ</h1>' };
         if (url.includes('getav.net/ja/search')) return { status: 200, text: '<a href="/ja/stars/36">楓ふうあ</a>' };
         if (url.includes('getav.net/zh/stars/36')) return { status: 200, text: '<h1>枫富爱女优</h1>' };
         return { status: 404, text: '' };
     },
     () => {}, parse123avJaName, jaNameVariants, parseGetavJaStarId, parseGetavZhStarName,
-    async () => null, encodeURIComponent);
-assert(await fetchKaede('kaede-fua') === '枫富爱',
-    'SNOS-494 演员按楓ﾌｳｱ精确匹配 GetAV id 36 并得到枫富爱');
+    async () => null, encodeURIComponent, { 'kaede-fua': '枫富爱' });
+assert(await fetchKaede('kaede-fua') === '枫富爱' && kaedeRequests === 0,
+    'SNOS-494 演员使用已核实的本地别名枫富爱，手机端无需跨站请求');
 
 /* ---------------- 列表替换：缓存命中、原文保留、负缓存 ---------------- */
 
