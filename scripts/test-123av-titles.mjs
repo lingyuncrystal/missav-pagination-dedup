@@ -70,10 +70,11 @@ function slugFromHref(href) {
 
 /* ---------------- 卡片采集 ---------------- */
 
+const normalizerSnippet = extractFunction('    function normalize123avTitleStyle(el)', '    function collect123avCards()');
 const collectSnippet = extractFunction('    function collect123avCards()', '    /** 无需网络的 DOM 处理');
 const makeCollector = new Function(
     'document', 'slugFromHref', 'location',
-    `const SITE = '123av'; ${cnGuardSnippet} ${collectSnippet}; return collect123avCards;`
+    `const SITE = '123av'; ${cnGuardSnippet} ${normalizerSnippet} ${collectSnippet}; return collect123avCards;`
 );
 
 function cardLink(href, innerTag) {
@@ -157,8 +158,21 @@ assert(parse123avJaTitle('<html><body>404</body></html>', 'mida-903') === null, 
 assert(source.includes("injectStyleOnce('mve-123av-full-title'"), '123AV 标题完整显示样式已注入');
 assert(/\.card__title,\.featured__title,\.card__link,\.featured__link\{/.test(source), '样式覆盖列表与首页轮播标题');
 assert(/\.vside__title\{-webkit-line-clamp:unset/.test(source), '相关侧栏标题解除 line-clamp 两行截断');
-assert(source.includes('.card__title,.featured__title,.vside__title{font-size:15px !important;}'),
-    '123AV 卡片、轮播和侧栏标题使用 GetAV 同款 15px 基准');
+assert(source.includes('font-size:15px !important;line-height:1.4 !important;'),
+    '123AV 卡片、轮播和侧栏标题使用 GetAV 同款 15px / 1.4 行高');
+const normalize123avTitleStyle = new Function(`${normalizerSnippet}; return normalize123avTitleStyle;`)();
+const styleNode = {
+    dataset: { mveFontScaled: '1' },
+    style: {
+        values: {}, priorities: {},
+        setProperty(k, v, p) { this.values[k] = v; this.priorities[k] = p; },
+    },
+};
+normalize123avTitleStyle(styleNode);
+assert(styleNode.style.values['font-size'] === '15px' && styleNode.style.values['line-height'] === '1.4' &&
+    styleNode.style.priorities['font-size'] === 'important' && styleNode.style.priorities['line-height'] === 'important',
+    '标题在采集阶段即固定字号和行高，不等待翻译结果');
+assert(!styleNode.dataset.mveFontScaled, '清除旧版译文缩放标记，避免残留 11.25px 内联字号');
 assert(source.includes("if (SITE === '123av') return enhance123avTitles();"), 'enhanceTitles 分发到 123AV 流程');
 assert(source.includes("if (SITE === '123av') safe('123av-ui', init123avUi);"), 'init 启动 123AV 界面增强');
 assert(source.includes("if (SITE === '123av') safe('titles', enhanceTitles);"),
@@ -167,5 +181,43 @@ assert(source.includes("if (SITE === '123av') window.addEventListener('load', ()
     '123AV 在 load 时再补跑一次标题链');
 assert(source.includes('runNames();') && source.includes('[600, 2200, 6000].forEach((ms) => setTimeout(runNames, ms));'),
     '演员译名立即执行并保留多轮补跑');
+assert(source.includes("observe(SITE === '123av' ? document.documentElement : document.body"),
+    '123AV 观察器挂在 documentElement，整个 body 被替换后仍有效');
+const startObserverSnippet = extractFunction('    function startObserver()', '    /**\n     * 标题链启动节奏');
+function runObserver(site) {
+    let callback;
+    let observed;
+    let recoveries = 0;
+    let titleRuns = 0;
+    class MutationObserverStub {
+        constructor(cb) { callback = cb; }
+        observe(target) { observed = target; }
+    }
+    const document = { documentElement: 'documentElement', body: 'body' };
+    const startObserver = new Function(
+        'SITE', 'MutationObserver', 'safe', 'recover123avUi',
+        'debouncedRelocate', 'debouncedReapplyTitles', 'document',
+        `${startObserverSnippet}; return startObserver;`
+    )(
+        site, MutationObserverStub, (name, fn) => fn(), () => { recoveries++; },
+        () => {}, () => { titleRuns++; }, document
+    );
+    startObserver();
+    callback();
+    return { observed, recoveries, titleRuns };
+}
+const cnObserver = runObserver('123av');
+assert(cnObserver.observed === 'documentElement' && cnObserver.recoveries === 1 && cnObserver.titleRuns === 1,
+    '123AV 入口恢复直接响应 DOM 变化，不被标题防抖拖延');
+const missavObserver = runObserver('missav');
+assert(missavObserver.observed === 'body' && missavObserver.recoveries === 0 && missavObserver.titleRuns === 1,
+    '其他站仍观察 body，且不执行 123AV 专属恢复');
+assert(source.includes('function recover123avUi()') && source.includes("safe('settings-ui-recover', buildUI)"),
+    '检测到首页重渲染移除按钮后自动重建设置入口');
+assert(source.includes("film123avState.installed && document.querySelector('.mve-123av-tabbar')") &&
+    source.includes('film123avState.installed = false;'),
+    '详情 Tab 的 installed 标记以当前 DOM 为准，重渲染后可重新安装');
+assert(source.includes("setTextSafe(anchor, want, SITE !== '123av')"),
+    '123AV 标题翻译后不再二次缩放，其他站点译文缩放保持不变');
 
 console.log('123AV 标题适配单测全部通过');

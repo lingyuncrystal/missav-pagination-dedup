@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.8
-// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员/制作商中文名、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名；译文文字统一缩至原字号 0.75 倍。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
+// @version      4.0.31-dev.9
+// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员/制作商中文名、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名；除 123AV 卡片标题固定 15px / 1.4 外，译文文字统一缩至原字号 0.75 倍。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
 // @icon         https://missav.ws/favicon.ico
@@ -1720,6 +1720,15 @@
      * 站点自带多语言机翻：/ja 是日文原标题（大模型兜底用），/tw 是繁中机翻——质量不稳，
      * 绝不作为中文来源入缓存，避免污染 MissAV / Jable / GetAV 共用缓存。
      */
+    function normalize123avTitleStyle(el) {
+        if (!el || !el.style) return;
+        // 与 GetAV 卡片一致：15px / 1.4（计算行高 21px）。不依赖是否命中翻译，
+        // 同时清除旧版本译文缩放的内联值与标记，避免同页标题一大一小。
+        el.style.setProperty('font-size', '15px', 'important');
+        el.style.setProperty('line-height', '1.4', 'important');
+        if (el.dataset) delete el.dataset.mveFontScaled;
+    }
+
     function collect123avCards() {
         const out = [];
         if (!is123avCnPage()) return out;
@@ -1733,6 +1742,7 @@
             if (!slug || !/\d/.test(slug)) return;
             // 写内层标题元素而不是 <a>：保留卡片上的 Alpine 绑定结构
             const titleEl = anchor.querySelector('.vside__title, h2, h3') || anchor;
+            normalize123avTitleStyle(titleEl);
             out.push({ slug, rawSlug, anchor: titleEl, hidden: false });
         });
         const h1 = document.querySelector('h1.watch__title');
@@ -1890,7 +1900,9 @@
             // 只写中文：没有中文来源的番号保持原标题（不再有「日文原标题」模式）
             const want = hit && hit.zh;
             if (want && anchor.textContent.trim() !== want) {
-                setTextSafe(anchor, want, true);
+                // 123AV 卡片标题已在采集时统一为 15px / 1.4，不再随翻译结果缩放；
+                // 其他站点仍保持中文译文 0.75 倍规则。
+                setTextSafe(anchor, want, SITE !== '123av');
                 applied++;
             }
         });
@@ -4162,7 +4174,10 @@
     }
 
     function ensureFilm123avTab() {
-        if (film123avState.installed || !film123avSlug()) return film123avState.installed;
+        // 首页/详情重渲染可能替换整个 body，旧 installed 标记不能代表当前 DOM 仍有 Tab。
+        if (film123avState.installed && document.querySelector('.mve-123av-tabbar')) return true;
+        film123avState.installed = false;
+        if (!film123avSlug()) return false;
         const info = document.querySelector('.watch__info');
         const head = document.querySelector('h2.watch__bhead');
         const block = info && info.closest('.watch__block');
@@ -4196,6 +4211,7 @@
 
         head.replaceWith(bar);
         info.insertAdjacentElement('afterend', panel);
+        film123avState.active = false;
         film123avState.installed = true;
         return true;
     }
@@ -4607,17 +4623,23 @@
     }
 
     /** 123AV 列表/轮播标题单行省略、相关侧栏 line-clamp 两行，统一放开让完整标题可见 */
-    function init123avUi() {
+    function apply123avTitleStyles() {
         if (!is123avCnPage()) return;
         injectStyleOnce('mve-123av-full-title',
-            // 与 GetAV 卡片标题的 15px 基准一致；脚本写入的中文译文仍按通用规则缩至 11.25px。
-            '.card__title,.featured__title,.vside__title{font-size:15px !important;}' +
+            // 与 GetAV 卡片标题一致：15px / 1.4（21px），翻译前后保持相同样式。
+            '.card__title,.featured__title,.vside__title{' +
+            'font-size:15px !important;line-height:1.4 !important;}' +
             '.card__title,.featured__title,.card__link,.featured__link{' +
             'white-space:normal !important;overflow:visible !important;' +
             'text-overflow:clip !important;overflow-wrap:break-word;}' +
             '.vside__title{-webkit-line-clamp:unset !important;line-clamp:unset !important;' +
             'display:block !important;overflow:visible !important;white-space:normal !important;' +
             'overflow-wrap:break-word;}');
+    }
+
+    function init123avUi() {
+        if (!is123avCnPage()) return;
+        apply123avTitleStyles();
         initFilm123avTab();
         const runNames = () => {
             if (!is123avCnPage()) return;
@@ -4635,6 +4657,24 @@
         if (/\/me\/actresses\/?$/.test(location.pathname)) watch123avFollowedNames();
         // 目录卡片已并入 123av-footer-names 的统一批处理，这里只挂增量刷新观察器
         if (/^\/cn\/actresses\/?$/i.test(location.pathname)) watch123avDirectoryNames();
+    }
+
+    /** 123AV 首页会晚重渲染，甚至替换 body；把被移除的入口、样式和详情 Tab 补回当前 DOM。 */
+    function recover123avUi() {
+        if (!is123avCnPage() || !document.body) return;
+        if (!document.getElementById('mve-123av-full-title')) apply123avTitleStyles();
+        const needsUi = !btn || !document.contains(btn) || !panel || !document.contains(panel);
+        if (needsUi) safe('settings-ui-recover', buildUI);
+        if (film123avSlug() && !document.querySelector('.mve-123av-tabbar')) {
+            safe('123av-film-tab-recover', initFilm123avTab);
+        }
+        if (needsUi) {
+            safe('123av-names-recover', enhance123avNames);
+            safe('123av-footer-names-recover', enhance123avFooterActresses);
+            if (/\/me\/actresses\/?$/.test(location.pathname)) {
+                safe('123av-followed-names-recover', enhance123avFollowedActresses);
+            }
+        }
     }
 
     function initMissavUi() {
@@ -4766,9 +4806,13 @@
     /** DOM 变化监听：兼容动态加载、MissAV Plus 标题重渲染、Jable AJAX 翻页、GetAV 客户端路由 */
     function startObserver() {
         new MutationObserver(() => {
+            // 入口恢复不能跟标题刷新一起尾随防抖：首页持续变动会让尾随任务一直后移。
+            // 这里只做几个存在性检查；入口齐全时不会写 DOM，也不受标题开关影响。
+            if (SITE === '123av') safe('123av-ui-recover', recover123avUi);
             debouncedRelocate();
             debouncedReapplyTitles();
-        }).observe(document.body, { childList: true, subtree: true });
+        // 123AV 首页晚重渲染可能整换 body；观察 documentElement 才能跨替换持续工作。
+        }).observe(SITE === '123av' ? document.documentElement : document.body, { childList: true, subtree: true });
     }
 
     /**

@@ -282,8 +282,8 @@ assert(fsNode.style['font-size'] === '11.25px' && fsNode.style.priority === 'imp
 fontScale(fsNode);
 assert(fsNode.style['font-size'] === '11.25px', '重跑不重复缩放（幂等）');
 assert(source.includes('if (isTranslated) scaleTranslatedFont(el)') &&
-    source.includes('setTextSafe(anchor, want, true)'),
-    '标题链中文译文写回时缩放，补全原文不受影响');
+    source.includes("setTextSafe(anchor, want, SITE !== '123av')"),
+    '其他站标题译文写回时缩放；123AV 标题固定 15px / 1.4，补全原文不受影响');
 assert(source.includes('scaleTranslatedFont(t.node);') && source.includes('scaleTranslatedFont(chip);'),
     '译名链路各写回点均缩放');
 
