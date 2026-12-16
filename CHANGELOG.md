@@ -1,5 +1,11 @@
 # Changelog
 
+## [4.0.31-dev.6] - 2026-12-16
+
+- **演员专页标题译中文**：`/<语言>/actresses/<slug>` 的主标题 `h1.ahero__name` 是罗马音（如 `Honjo Bell`），现按与「我的女演员」/页脚相同的精确链路译为中文（→ 本庄铃）：从 123AV `/ja/actresses/<slug>` 取日文原名，GetAV `/ja/search` 精确匹配 id 后从 `/zh/stars/<id>` 取中文名，共享 `actor:<slug>` 缓存，原名保留在 `title` 与 `data-mve-original`。
+- **避免译名锁争用**：演员专页上标题与页脚导航原先分两次调用共用 `nameLinksRunning` 锁，页脚慢请求会占住锁导致标题漏改；改为由 `collect123avActressHero()` 把 h1 收进页脚同一次批处理，一次加锁处理完，标题稳定生效。
+- **测试与验证**：`scripts/test-123av-followed.mjs` 扩到 28 项（h1 命中缓存、未命中反查、非演员专页不触发、合并批处理），全部 12 个单测通过；真站 `/cn/actresses/honjo-bell` 注入确认标题由 `Honjo Bell` → 本庄铃、原名保留、dataset 正确。
+
 ## [4.0.31-dev.5] - 2026-12-16
 
 - **页脚演员导航也译中文**：详情页及其他 123AV 页面的 `footer a[href*="/actresses/"]` 由同一个译名流程处理（与详情页演员 chip、「我的女演员」卡片共用 `actor:<slug>` 缓存和日文原名精确匹配），`Nagi Hikaru` → 凪光、`Miu Shiramine` → 白峰美羽、`Kaede Karen` → 枫花恋、`Yua Mikami` → 三上悠亚、`Mina Kitano` → 北野未奈；原名保留在 `title`/`data-mve-original`。

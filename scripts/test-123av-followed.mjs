@@ -146,4 +146,54 @@ await runEnhance([footerNode], { 'actor:honjo-bell': { zh: '本庄铃' } }, 'enh
 assert(footerNode.textContent === '本庄铃' && footerNode.title === 'Honjo Bell',
     '详情页等页面的页脚演员导航也复用同一缓存译为中文');
 
-console.log('123AV 我的女演员与页脚演员导航译名单测全部通过');
+/* ---------------- 演员专页 h1.ahero__name 译名 ---------------- */
+
+assert(source.includes("document.querySelector('h1.ahero__name')") &&
+    source.includes('/^\\/[a-z]{2}\\/actresses\\/[^/]+\\/?$/'),
+    '演员专页标题只在 /<lang>/actresses/<slug> 页激活');
+assert(source.includes('h1.dataset.mveSlug = slug') && source.includes('node.dataset.mveSlug ||'),
+    '无父链接的 h1 从 URL 注入 slug，译名函数优先用它取缓存键');
+assert(source.includes("safe('123av-hero-name', enhance123avActressHero)"),
+    '演员专页标题译名纳入 init123avUi 定时调度');
+assert(source.includes('collect123avActressHero(nodes);'),
+    '页脚批处理把演员专页 h1 收进同批，避免与标题译名争用 nameLinksRunning 锁');
+
+function makeHeroNode(text) {
+    return {
+        dataset: {},
+        title: '',
+        textContent: text,
+        closest: () => null, // 演员专页 h1 没有父 <a>
+    };
+}
+const heroSnippet = extractFunction('    /** 把演员专页 /<lang>/actresses/<slug>', '    /** 列表可能由 Alpine 增量刷新');
+async function runHero(pathname, cache, heroNode) {
+    const saved = [];
+    const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL',
+        'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
+        `let lastError = null; ${helperSnippet} ${heroSnippet}; return enhance123avActressHero;`)(
+        '123av', { pathname }, { querySelector: () => heroNode }, cache, 1000,
+        async (slug) => (slug === 'honjo-bell' ? '本庄铃' : null),
+        async () => [], { apiKey: '' }, () => saved.push('save'));
+    await fn();
+    return saved;
+}
+
+const heroNode = makeHeroNode('Honjo Bell');
+await runHero('/cn/actresses/honjo-bell', { 'actor:honjo-bell': { zh: '本庄铃' } }, heroNode);
+assert(heroNode.textContent === '本庄铃' && heroNode.title === 'Honjo Bell' &&
+    heroNode.dataset.mveSlug === 'honjo-bell' && heroNode.dataset.mveOriginal === 'Honjo Bell',
+    '演员专页 h1 命中跨页缓存后换成中文名，slug/原名写入 dataset');
+
+const heroFresh = makeHeroNode('Honjo Bell');
+const heroCache = {};
+await runHero('/cn/actresses/honjo-bell', heroCache, heroFresh);
+assert(heroFresh.textContent === '本庄铃' && heroCache['actor:honjo-bell'].zh === '本庄铃',
+    '演员专页 h1 未命中时按 URL slug 反查并写回共享缓存');
+
+const heroSkipped = makeHeroNode('Honjo Bell');
+await runHero('/cn/me/actresses', {}, heroSkipped);
+assert(heroSkipped.textContent === 'Honjo Bell' && !heroSkipped.dataset.mveSlug,
+    '/me/actresses 等非演员专页不触发标题译名');
+
+console.log('123AV 我的女演员、页脚与演员专页标题译名单测全部通过');
