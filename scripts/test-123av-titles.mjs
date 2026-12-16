@@ -163,6 +163,26 @@ assert(source.includes('font-size:15px !important;line-height:1.4 !important;'),
 assert(source.includes('@media (max-width:767px)') && source.includes('font-size:16px !important;') &&
     source.includes('@media (max-width:639px)') && source.includes('font-size:13px !important;'),
     '123AV 跟随 GetAV 实测响应式字号：手机 13px、小平板 16px、桌面 15px');
+const apply123avStyleSnippet = extractFunction(
+    '    function apply123avTitleStyles()',
+    '    /* ---------------- 123AV「我的系列」'
+);
+const injectedStyles = [];
+const apply123avTitleStyles = new Function(
+    'is123avCnPage', 'injectStyleOnce',
+    `${apply123avStyleSnippet}; return apply123avTitleStyles;`
+)(() => true, (id, css) => injectedStyles.push({ id, css }));
+apply123avTitleStyles();
+assert(injectedStyles.length === 1 && injectedStyles[0].id === 'mve-123av-full-title',
+    '123AV 列表样式仍由原有恢复入口注入');
+assert(injectedStyles[0].css.includes(
+    '.card__poster>button.card__save,.featured__poster>button.card__save{display:none !important;}'
+), '只隐藏普通视频卡与首页轮播封面里的真实收藏加号按钮');
+assert(!/button\s*\{[^}]*display\s*:\s*none/i.test(injectedStyles[0].css) &&
+    !/\.card__save-add\s*\{[^}]*display\s*:\s*none/i.test(injectedStyles[0].css),
+    '不使用通用 button 规则，也不只藏 SVG 留下透明点击区，其他按钮不受影响');
+assert(!apply123avStyleSnippet.includes('.remove(') && !apply123avStyleSnippet.includes('.removeAttribute('),
+    '加号仅用 CSS 隐藏，不删除节点或 Alpine 事件属性');
 const normalize123avTitleStyle = new Function(`${normalizerSnippet}; return normalize123avTitleStyle;`)();
 const styleNode = {
     dataset: { mveFontScaled: '1' },

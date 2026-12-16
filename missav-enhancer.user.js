@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.16
-// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，其他译文保留页面原字号。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
+// @version      4.0.31-dev.17
+// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，隐藏视频封面右上角收藏加号，其他译文保留页面原字号。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
 // @icon         https://missav.ws/favicon.ico
@@ -4784,10 +4784,14 @@
         observer.observe(document.documentElement, { childList: true, subtree: true });
     }
 
-    /** 123AV 列表/轮播标题单行省略、相关侧栏 line-clamp 两行，统一放开让完整标题可见 */
+    /** 123AV 列表/轮播标题完整显示，并隐藏视频封面的收藏加号按钮。 */
     function apply123avTitleStyles() {
         if (!is123avCnPage()) return;
         injectStyleOnce('mve-123av-full-title',
+            // 隐藏整个按钮而非只隐藏加号 SVG，避免封面右上角留下透明点击区；
+            // 保留按钮节点及 Alpine toggle() 绑定，卡片链接与其他按钮不受影响。
+            '.card__poster>button.card__save,.featured__poster>button.card__save{' +
+            'display:none !important;}' +
             // GetAV 实测断点：手机 <=639px 为 13px，小平板 640~767px 为 16px，
             // >=768px 为 15px；三档行高都为 1.4，翻译前后保持相同样式。
             '.card__title,.featured__title,.vside__title{' +
