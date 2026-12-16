@@ -292,9 +292,9 @@ function sevenDetailPage({ slug, text, images = [] }) {
         '两源都失败时错误信息同时包含 netflav 与 7mmtv 原因');
 }
 
-// ---------- 三站共用同一入口 + 双源元数据 ----------
+// ---------- 四站共用同一入口 + 双源元数据 ----------
 {
-    assert((source.match(/loadFilmIntro/g) || []).length === 4, 'loadFilmIntro 被定义一次、MissAV / Jable / GetAV 各调用一次');
+    assert((source.match(/loadFilmIntro/g) || []).length === 5, 'loadFilmIntro 被定义一次、MissAV / Jable / GetAV / 123AV 各调用一次');
     assert(/^\/\/ @connect\s+netflav\.com$/m.test(source), '元数据放行 netflav.com');
     assert(/^\/\/ @connect\s+7mmtv\.sx$/m.test(source), '元数据放行 7mmtv.sx（兜底源）');
     assert(/source:\s*'netflav'/.test(source) && /source:\s*'7mmtv'/.test(source), '两个来源都打上 source 标记供界面显示');
