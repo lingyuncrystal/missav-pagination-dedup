@@ -1,5 +1,10 @@
 # Changelog
 
+## [4.0.31-dev.5] - 2026-12-16
+
+- **页脚演员导航也译中文**：详情页及其他 123AV 页面的 `footer a[href*="/actresses/"]` 由同一个译名流程处理（与详情页演员 chip、「我的女演员」卡片共用 `actor:<slug>` 缓存和日文原名精确匹配），`Nagi Hikaru` → 凪光、`Miu Shiramine` → 白峰美羽、`Kaede Karen` → 枫花恋、`Yua Mikami` → 三上悠亚、`Mina Kitano` → 北野未奈；原名保留在 `title`/`data-mve-original`。
+- **重构**：把列表/页脚共用的译名批处理抽成 `translate123avNameLinks()`，两处入口（我的女演员、页脚导航）按选择器分别调用，不再重复实现。测试同步更新（18 → 21 项），全部 12 个单测通过；真站详情页五条页脚链接验证正确、详情演员 chip 无回归。
+
 ## [4.0.31-dev.4] - 2026-12-16
 
 - **「我的女演员」列表译名**：`/<语言>/me/actresses` 里 `a.acard .acard__name` 的罗马音演员名改为中文（本庄铃 / 一花 / 小泽菜穗等）。取 123AV 本站 `/ja/actresses/<slug>` 的日文原名，用 GetAV `/ja/search` 精确匹配演员 id 后再从 `/zh/stars/<id>` 取中文名，避免按罗马音模糊搜索认错人（如 `nagi hikaru` 误命中其他片假名演员）；半角片假名与平/片假名差异都做规范化。与详情页共用 `actor:<slug>` 缓存，原名存 `title` 与 `data-mve-original`，查不到记 7 天负缓存，填了 Key 才走大模型兜底。页脚女演员导航不改。

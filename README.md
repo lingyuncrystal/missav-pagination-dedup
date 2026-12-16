@@ -1,6 +1,6 @@
 # MissAV 综合增强（含 Jable / GetAV）
 
-适用于 [MissAV](https://missav.ws/)、[Jable](https://jable.tv/)、[GetAV](https://getav.net/) 与 [123AV](https://123av.com/) 的油猴（Tampermonkey / Violentmonkey）用户脚本：四站统一中文标题链 + 四站影片介绍 + MissAV 专属功能（翻页去重 / 片单网格化 / 预览独占 / 标题完整显示）+ Jable 标题增强 + GetAV 界面增强 + 123AV 标题修正、完整显示、详情 Tab、演员/制作商中文名与「我的女演员」列表译名。脚本文件为 `missav-enhancer.user.js`。
+适用于 [MissAV](https://missav.ws/)、[Jable](https://jable.tv/)、[GetAV](https://getav.net/) 与 [123AV](https://123av.com/) 的油猴（Tampermonkey / Violentmonkey）用户脚本：四站统一中文标题链 + 四站影片介绍 + MissAV 专属功能（翻页去重 / 片单网格化 / 预览独占 / 标题完整显示）+ Jable 标题增强 + GetAV 界面增强 + 123AV 标题修正、完整显示、详情 Tab、演员/制作商中文名与「我的女演员」列表及页脚演员导航译名。脚本文件为 `missav-enhancer.user.js`。
 
 > ⚠️ **改名提示（v4.1.0 起）**：`@name` 由「MissAV 综合增强（翻页去重 + 标题修正 + 片单网格化）」改为「MissAV 综合增强（含 Jable / GetAV）」，脚本管理器会视为新脚本。升级时请**先删除旧版，再安装新版**，否则同一页面会跑两份。标题缓存与 API Key 存在脚本管理器的脚本级存储里，删除旧脚本通常会一并清除，**建议升级前先在面板「导出配置+缓存」，装好新版后再「导入」**。
 
@@ -83,7 +83,7 @@ MissAV 详情页在原有 Tab 旁提供「影片介绍」；Jable 详情页有�
 
 演员与制作商名也统一译为中文：按「缓存 → GetAV 免费反查 → 大模型（填了 Key 才用）」解析。免费反查用 chip 链接里的罗马音 slug（如 `hikaru-miyanishi`）搜 GetAV 中文页，从结果里按出现次数取最可能的中文名（`Hikaru Miyanishi` → 宫西光、`Sex Agent/Mousouzoku` → 妄想族）；`/cn` `/tw` `/en` `/ja` `/ko` 各语言页都生效，日文页片假名（`宮西ﾋｶﾙ`）也能还原。未命中记 7 天负缓存避免反复请求；原名保留在 `title` 悬浮提示中，类别/标签不受影响。
 
-「我的女演员」页（`/<语言>/me/actresses`）的收藏卡片名同样译为中文：先从 123AV `/ja/actresses/<slug>` 取日文原名，再到 GetAV `/ja/search` **按原名精确匹配**演员 id，最后从 `/zh/stars/<id>` 取中文名（`Honjo Bell` → 本庄铃、`Ichihana` → 一花、`Naho Ozawa` → 小泽菜穗），避免罗马音模糊搜索认错人。半角片假名与平/片假名差异自动规范化；与详情页共用 `actor:<slug>` 缓存，查不到记负缓存，填了 Key 才用大模型兜底。页脚的女演员导航不改。
+「我的女演员」页（`/<语言>/me/actresses`）的收藏卡片名同样译为中文：先从 123AV `/ja/actresses/<slug>` 取日文原名，再到 GetAV `/ja/search` **按原名精确匹配**演员 id，最后从 `/zh/stars/<id>` 取中文名（`Honjo Bell` → 本庄铃、`Ichihana` → 一花、`Naho Ozawa` → 小泽菜穗），避免罗马音模糊搜索认错人。半角片假名与平/片假名差异自动规范化；与详情页共用 `actor:<slug>` 缓存，查不到记负缓存，填了 Key 才用大模型兜底。详情页等所有 123AV 页面的页脚「女演员」导航（5 条链接）也走同一流程译为中文（`Nagi Hikaru` → 凪光、`Kaede Karen` → 枫花恋、`Yua Mikami` → 三上悠亚），原名保留在悬浮提示中。
 
 ## 设置面板
 
@@ -132,7 +132,7 @@ https://123av.me/*      https://www.123av.me/*
 
 ## 版本
 
-当前版本：**4.0.31-dev.4**（研发版；正式版为 4.1.3），详见 [CHANGELOG](./CHANGELOG.md)。
+当前版本：**4.0.31-dev.5**（研发版；正式版为 4.1.3），详见 [CHANGELOG](./CHANGELOG.md)。
 
 ## 发布流程
 

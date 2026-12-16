@@ -79,7 +79,7 @@ assert(parseGetavZhStarName('<h1>Yua Mikami女优</h1>') === '', '非汉字结�
 
 /* ---------------- 反查流程：日文原名精确定位 + 罗马音兜底 ---------------- */
 
-const fetchSnippet = extractFunction('    async function fetchFollowedName(slug)', '    let followedNamesRunning = false;');
+const fetchSnippet = extractFunction('    async function fetchFollowedName(slug)', '    let nameLinksRunning = false;');
 function makeFetch(log) {
     return new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
         'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent',
@@ -102,7 +102,12 @@ assert(await makeFetch((m) => calls.push(m))('nagi-hikaru') === '凪光' && call
 
 /* ---------------- 列表替换：缓存命中、原文保留、负缓存 ---------------- */
 
+const helperSnippet = extractFunction('    let nameLinksRunning = false;', '    async function enhance123avFollowedActresses()');
 const enhanceSnippet = extractFunction('    async function enhance123avFollowedActresses()', '    /** 列表可能由 Alpine 增量刷新');
+assert(source.includes("document.querySelectorAll('footer a[href*=\"/actresses/\"]')"),
+    '页脚演员导航是独立采集目标');
+assert(source.includes("safe('123av-footer-names', enhance123avFooterActresses)"),
+    '页脚译名在所有 123AV 页面定时执行');
 function makeNode(href, text) {
     return {
         dataset: {},
@@ -111,11 +116,11 @@ function makeNode(href, text) {
         closest: () => ({ getAttribute: () => href }),
     };
 }
-async function runEnhance(nodes, cache) {
+async function runEnhance(nodes, cache, which = 'enhance123avFollowedActresses') {
     const saved = [];
     const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL',
         'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
-        `let lastError = null, followedNamesRunning = false; ${enhanceSnippet}; return enhance123avFollowedActresses;`)(
+        `let lastError = null; ${helperSnippet} ${enhanceSnippet}; return ${which};`)(
         '123av', { pathname: '/cn/me/actresses' }, { querySelectorAll: () => nodes }, cache, 1000,
         async (slug) => (slug === 'honjo-bell' ? '本庄铃' : null),
         async () => [], { apiKey: '' }, () => saved.push('save'));
@@ -136,4 +141,9 @@ assert(freshNode.textContent === '本庄铃' && freshNode.title === 'Honjo Bell'
 assert(cache['actor:nagi-hikaru'] && cache['actor:nagi-hikaru'].miss && !missNode.title,
     '查不到的名字记负缓存且不改 DOM');
 
-console.log('123AV 我的女演员译名单测全部通过');
+const footerNode = makeNode('/cn/actresses/honjo-bell', 'Honjo Bell');
+await runEnhance([footerNode], { 'actor:honjo-bell': { zh: '本庄铃' } }, 'enhance123avFooterActresses');
+assert(footerNode.textContent === '本庄铃' && footerNode.title === 'Honjo Bell',
+    '详情页等页面的页脚演员导航也复用同一缓存译为中文');
+
+console.log('123AV 我的女演员与页脚演员导航译名单测全部通过');

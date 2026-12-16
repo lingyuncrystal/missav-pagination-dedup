@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.4
-// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV 标题修正与完整显示、详情影片介绍 Tab、演员/制作商中文名、「我的女演员」列表译名。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
+// @version      4.0.31-dev.5
+// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV 标题修正与完整显示、详情影片介绍 Tab、演员/制作商中文名、「我的女演员」列表与页脚演员导航译名。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
 // @icon         https://missav.ws/favicon.ico
@@ -4414,15 +4414,15 @@
         return fetchGetavName(slug, 'actor');
     }
 
-    let followedNamesRunning = false;
-    async function enhance123avFollowedActresses() {
-        if (SITE !== '123av' || !/\/me\/actresses\/?$/.test(location.pathname) || followedNamesRunning) return;
-        const nodes = [...document.querySelectorAll('a.acard[href*="/actresses/"] .acard__name')];
-        if (!nodes.length) return;
+    let nameLinksRunning = false;
+    /** 把一组演员名节点换成中文：节点本身可是 <a> 或卡片内的 <span>，链接从最近 <a[href]> 取 */
+    async function translate123avNameLinks(nodes) {
+        if (nameLinksRunning || !nodes.length) return;
         const todo = [];
         nodes.forEach((node) => {
-            const link = node.closest('a.acard');
-            const slug = ((link && link.getAttribute('href') || '').split('/').filter(Boolean).pop() || '').toLowerCase();
+            const link = node.closest('a[href]');
+            const href = (link && link.getAttribute('href')) || '';
+            const slug = (href.split('/').filter(Boolean).pop() || '').toLowerCase();
             const original = node.dataset.mveOriginal || (node.textContent || '').trim();
             if (!slug || !original) return;
             node.dataset.mveOriginal = original;
@@ -4437,7 +4437,7 @@
             todo.push({ node, slug, original, key });
         });
         if (!todo.length) return;
-        followedNamesRunning = true;
+        nameLinksRunning = true;
         try {
             const zhList = await Promise.all(todo.map((t) => fetchFollowedName(t.slug)));
             const llmTodo = [];
@@ -4478,10 +4478,21 @@
             if (missChanged) saveNameCache();
             lastError = null;
         } catch (e) {
-            log('123AV 我的女演员译名失败', e);
+            log('123AV 演员名译名失败', e);
         } finally {
-            followedNamesRunning = false;
+            nameLinksRunning = false;
         }
+    }
+
+    async function enhance123avFollowedActresses() {
+        if (SITE !== '123av' || !/\/me\/actresses\/?$/.test(location.pathname)) return;
+        await translate123avNameLinks([...document.querySelectorAll('a.acard[href*="/actresses/"] .acard__name')]);
+    }
+
+    /** 详情页等所有页面的页脚「女演员」导航同样译为中文 */
+    async function enhance123avFooterActresses() {
+        if (SITE !== '123av') return;
+        await translate123avNameLinks([...document.querySelectorAll('footer a[href*="/actresses/"]')]);
     }
 
     /** 列表可能由 Alpine 增量刷新，新卡片出现时补跑一次 */
@@ -4508,6 +4519,7 @@
             'overflow-wrap:break-word;}');
         initFilm123avTab();
         [600, 2200].forEach((ms) => setTimeout(() => safe('123av-names', enhance123avNames), ms));
+        [600, 2200].forEach((ms) => setTimeout(() => safe('123av-footer-names', enhance123avFooterActresses), ms));
         if (/\/me\/actresses\/?$/.test(location.pathname)) {
             watch123avFollowedNames();
             [600, 2200].forEach((ms) => setTimeout(() => safe('123av-followed-names', enhance123avFollowedActresses), ms));
