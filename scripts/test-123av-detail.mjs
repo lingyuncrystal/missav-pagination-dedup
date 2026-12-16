@@ -53,6 +53,38 @@ assert(source.includes('if (filmIntroState.cache[slug])') && source.includes('lo
     '点击 Tab 先读缓存，未命中才发请求');
 assert(source.includes("initFilm123avTab();"), 'init123avUi 启动影片介绍 Tab');
 
+// 切换行为：简介正文与信息列表必须一起跟随「详情」Tab 隐藏/恢复
+const activateSnippet = extractFunction('    function activateFilm123avTab(active)', '    function ensureFilm123avTab()');
+assert(activateSnippet.includes("document.querySelector('.watch__desc')"), 'Tab 切换逻辑取到简介正文节点');
+function stubNode() {
+    return { hidden: false, attrs: {}, style: { setProperty(k, v) { this[k] = v; } }, setAttribute(k, v) { this.attrs[k] = v; } };
+}
+const descStub = stubNode();
+const infoStub = stubNode();
+const panelStub = stubNode();
+const tabButtons = [stubNode(), stubNode()];
+tabButtons[0].dataset = { mveTab: 'detail' };
+tabButtons[1].dataset = { mveTab: 'film' };
+const barStub = { querySelectorAll: () => tabButtons };
+const docStub = {
+    querySelector: (sel) => ({ '.mve-123av-tabbar': barStub, '.watch__info': infoStub, '.watch__desc': descStub }[sel] || null),
+    getElementById: (id) => (id === 'mve-123av-film-panel' ? panelStub : null),
+};
+const activateFilm123avTab = new Function(
+    'film123avState', 'document', 'film123avSlug', 'filmIntroState',
+    `${activateSnippet}; return activateFilm123avTab;`
+)({ installed: true, active: false, loading: false, observer: null }, docStub, () => '', {});
+activateFilm123avTab(true);
+assert(descStub.hidden && infoStub.hidden && !panelStub.hidden &&
+    descStub.style.display === 'none' && infoStub.style.display === 'none' && panelStub.style.display === 'block',
+    '切到影片介绍时简介正文与信息列表一起隐藏，只显示介绍面板');
+assert(tabButtons[1].attrs['aria-selected'] === 'true' && tabButtons[0].attrs['aria-selected'] === 'false',
+    '切到影片介绍时 Tab 选中态同步更新');
+activateFilm123avTab(false);
+assert(!descStub.hidden && !infoStub.hidden && panelStub.hidden &&
+    descStub.style.display === '' && infoStub.style.display === '',
+    '切回详情时简介正文与信息列表一起恢复');
+
 /* ---------------- 译名搜索词与解析 ---------------- */
 
 const termSnippet = extractFunction('    function nameSearchTerm(slug)', '    /** 从 GetAV 搜索结果 HTML');

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.2
+// @version      4.0.31-dev.3
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV 标题修正与完整显示、详情影片介绍 Tab、演员/制作商中文名。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -4093,14 +4093,18 @@
         const bar = document.querySelector('.mve-123av-tabbar');
         const panel = document.getElementById('mve-123av-film-panel');
         const info = document.querySelector('.watch__info');
-        if (!bar || !panel || !info) return;
+        const desc = document.querySelector('.watch__desc');
+        if (!bar || !panel || (!info && !desc)) return;
         bar.querySelectorAll('button').forEach((b) => {
             b.setAttribute('aria-selected', String(active ? b.dataset.mveTab === 'film' : b.dataset.mveTab === 'detail'));
         });
         panel.hidden = !active;
         panel.style.setProperty('display', active ? 'block' : 'none', 'important');
-        info.hidden = active;
-        info.style.setProperty('display', active ? 'none' : '', 'important');
+        // 简介正文与信息列表都属于「详情」Tab，切到介绍时必须一起隐藏
+        [desc, info].filter(Boolean).forEach((node) => {
+            node.hidden = active;
+            node.style.setProperty('display', active ? 'none' : '', 'important');
+        });
         if (!active) return;
         const slug = film123avSlug();
         if (!slug) return;
