@@ -1,5 +1,11 @@
 # Changelog
 
+## [4.0.31-dev.2] - 2026-12-16
+
+- **123AV 详情新增「影片介绍」Tab**：在 `h2.watch__bhead`「详情」位置插入同款 Tab（详情 / 影片介绍），介绍面板紧邻 `.watch__info`，点击才发请求；取数复用 MissAV 的 netflav 主源 + 7mmtv 兜底，正文/图片/来源样式与 MissAV 完全一致，已缓存番号不再重复请求。
+- **演员与制作商中文名**：详情页演员/片商 chip 按「缓存 → GetAV 免费反查 → 大模型（填了 Key）」译为中文。免费源用罗马音 slug（如 `hikaru-miyanishi`）搜 GetAV 中文页，按 SSR 结果里中文名出现次数取首位；`/cn` `/tw` `/en` `/ja` `/ko` 各语言页都生效，日文页片假名也能还原为通行译名（宮西ﾋｶﾙ → 宫西光）。未命中记 7 天负缓存，原名保存在 `title` 与 `data-mve-original`，重跑不会覆盖。类别/标签 chip 不受影响。
+- **测试与回归**：新增 `scripts/test-123av-detail.mjs`（26 项），修正影片介绍共用入口计数（四站）。`node --check` + 全部 11 个单测通过；真站注入验证 123AV 四语言页 Tab 与译名切换正常，MissAV / Jable / GetAV 三站无回归。
+
 ## [4.0.31-dev.1] - 2026-12-16
 
 - **新增 123AV 标题适配**（`123av.com` / `123av.me`）：列表 `.card__link`、首页轮播 `.featured__link`、详情 `h1.watch__title`、相关侧栏 `.vside__title` 统一纳入中文标题链（缓存 → GetAV 精校 → Manko → 大模型）；`/tw` 的站点机翻繁中不作为权威中文来源入缓存，日文原文从 `/ja` 页按番号抓取，仅在填了 API Key 且免费源未收录时使用。

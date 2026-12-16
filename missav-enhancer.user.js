@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.1
-// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV 标题修正与完整显示。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
+// @version      4.0.31-dev.2
+// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV 标题修正与完整显示、详情影片介绍 Tab、演员/制作商中文名。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
 // @icon         https://missav.ws/favicon.ico
@@ -4057,6 +4057,289 @@
         initJableFilmIntro();
     }
 
+    /* ================================================================
+     * 模块十 123AV 详情增强：影片介绍 Tab + 演员/制作商中文名
+     * 影片介绍与 MissAV 同款：取数复用模块八（netflav → 7mmtv），
+     * 只在详情页的「详情」区块旁插入一枚 Tab，点击才发请求。
+     * 演员/制作商名按「缓存 → GetAV 免费反查 → 大模型（填了 Key）」
+     * 翻译；反查用罗马音 slug 搜 GetAV，按出现次数取最可能的中文名。
+     * ================================================================ */
+
+    const film123avState = { installed: false, active: false, loading: false, observer: null };
+
+    /** 详情页番号：/<语言>/v/<slug>，与标题链共用 baseCodeFromSlug 剥离版本后缀 */
+    function film123avSlug() {
+        if (SITE !== '123av') return '';
+        const match = location.pathname.match(/^\/[a-z-]+\/v\/([^/]+)\/?$/i);
+        const slug = match ? baseCodeFromSlug(decodeURIComponent(match[1]).toLowerCase()) : '';
+        return slug && /\d/.test(slug) ? slug : '';
+    }
+
+    function initFilm123avStyles() {
+        initFilmIntroStyles(); // 正文/图片/来源样式与 MissAV 共用
+        injectStyleOnce('mve-123av-film-tab',
+            '.mve-123av-tabbar{display:flex;gap:6px;margin:0 0 12px;border-bottom:1px solid rgba(255,255,255,.12);}' +
+            '.mve-123av-tabbar button{' +
+            'appearance:none;background:transparent;border:0;border-bottom:2px solid transparent;' +
+            'padding:6px 12px;font-size:14px;font-weight:600;cursor:pointer;' +
+            'color:rgba(244,244,246,.6);transition:color .15s,border-color .15s;}' +
+            '.mve-123av-tabbar button:hover{color:#fff;}' +
+            '.mve-123av-tabbar button[aria-selected="true"]{color:#f87171;border-bottom-color:#f87171;}' +
+            '.mve-123av-film-panel{padding:12px 0;}');
+    }
+
+    function activateFilm123avTab(active) {
+        film123avState.active = active;
+        const bar = document.querySelector('.mve-123av-tabbar');
+        const panel = document.getElementById('mve-123av-film-panel');
+        const info = document.querySelector('.watch__info');
+        if (!bar || !panel || !info) return;
+        bar.querySelectorAll('button').forEach((b) => {
+            b.setAttribute('aria-selected', String(active ? b.dataset.mveTab === 'film' : b.dataset.mveTab === 'detail'));
+        });
+        panel.hidden = !active;
+        panel.style.setProperty('display', active ? 'block' : 'none', 'important');
+        info.hidden = active;
+        info.style.setProperty('display', active ? 'none' : '', 'important');
+        if (!active) return;
+        const slug = film123avSlug();
+        if (!slug) return;
+        // 已缓存直接渲染，避免重复点击重复请求
+        if (filmIntroState.cache[slug]) {
+            renderFilmIntro(panel, filmIntroState.cache[slug]);
+            return;
+        }
+        if (film123avState.loading) return;
+        film123avState.loading = true;
+        panel.textContent = '正在读取影片介绍…';
+        loadFilmIntro(slug).then((data) => renderFilmIntro(panel, data)).catch((e) => {
+            panel.textContent = '影片介绍读取失败：' + errorText(e);
+        }).finally(() => { film123avState.loading = false; });
+    }
+
+    function ensureFilm123avTab() {
+        if (film123avState.installed || !film123avSlug()) return film123avState.installed;
+        const info = document.querySelector('.watch__info');
+        const head = document.querySelector('h2.watch__bhead');
+        const block = info && info.closest('.watch__block');
+        if (!info || !head || !block || document.querySelector('.mve-123av-tabbar')) return false;
+
+        const bar = document.createElement('div');
+        bar.className = 'mve-123av-tabbar';
+        bar.setAttribute('role', 'tablist');
+        const detailTab = document.createElement('button');
+        detailTab.type = 'button';
+        detailTab.dataset.mveTab = 'detail';
+        detailTab.setAttribute('role', 'tab');
+        detailTab.setAttribute('aria-selected', 'true');
+        detailTab.textContent = head.textContent.trim() || '详情';
+        const filmTab = document.createElement('button');
+        filmTab.type = 'button';
+        filmTab.dataset.mveTab = 'film';
+        filmTab.setAttribute('role', 'tab');
+        filmTab.setAttribute('aria-selected', 'false');
+        filmTab.textContent = '影片介绍';
+        detailTab.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); activateFilm123avTab(false); });
+        filmTab.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); activateFilm123avTab(true); });
+        bar.appendChild(detailTab);
+        bar.appendChild(filmTab);
+
+        const panel = document.createElement('div');
+        panel.id = 'mve-123av-film-panel';
+        panel.className = 'mve-film-intro-panel mve-123av-film-panel';
+        panel.hidden = true;
+        panel.style.setProperty('display', 'none', 'important');
+
+        head.replaceWith(bar);
+        info.insertAdjacentElement('afterend', panel);
+        film123avState.installed = true;
+        return true;
+    }
+
+    function initFilm123avTab() {
+        if (!film123avSlug()) return;
+        initFilm123avStyles();
+        if (ensureFilm123avTab()) return;
+        const observer = new MutationObserver(() => {
+            if (ensureFilm123avTab()) observer.disconnect();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        setTimeout(() => observer.disconnect(), 15000);
+    }
+
+    /* ---------------- 123AV 演员/制作商中文名 ----------------
+     * GetAV 搜索结果 SSR HTML 里，演员链接是 <a href="/zh/stars/<id>">中文名</a>；
+     * 用 123AV 的罗马音 slug（hikaru-miyanishi → "hikaru miyanishi"）搜索，
+     * 再按出现次数取首位。制作商同样可用罗马音搜到「妄想族」等中文片商名。
+     * 反查失败且填了 Key 时才交给大模型；无 Key / 无命中均保留原名。
+     */
+    const NAME_CACHE_KEY = 'nameCache';
+    const NAME_MISS_TTL = 7 * 24 * 3600 * 1000;
+    let nameCache = {};
+    try {
+        const nameRaw = hasGM ? GM_getValue(NAME_CACHE_KEY, null) : localStorage.getItem('mve-namecache');
+        nameCache = nameRaw ? JSON.parse(nameRaw) : {};
+    } catch { nameCache = {}; }
+
+    function saveNameCache() {
+        try {
+            const raw = JSON.stringify(nameCache);
+            if (hasGM) GM_setValue(NAME_CACHE_KEY, raw);
+            else localStorage.setItem('mve-namecache', raw);
+        } catch (e) { log('译名缓存保存失败', e); }
+    }
+
+    /** 罗马音 slug → 搜索词：hikaru-miyanishi / sex-agentmousouzoku → "hikaru miyanishi" */
+    function nameSearchTerm(slug) {
+        return String(slug || '').replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+    }
+
+    /** 从 GetAV 搜索结果 HTML 里按出现次数取最可能的中文名（必须是汉字，排除泛化词） */
+    function parseGetavName(html, kind) {
+        if (!html) return null;
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const pattern = kind === 'maker' ? '\/zh\/makers\/' : '\/zh\/stars\/';
+        const re = new RegExp(pattern, 'i');
+        const counts = new Map();
+        doc.querySelectorAll('a[href]').forEach((a) => {
+            if (!re.test(a.getAttribute('href') || '')) return;
+            const text = (a.textContent || '').trim().replace(/\s+/g, ' ');
+            if (!text || text.length > 40 || !HAN_RE.test(text)) return;
+            counts.set(text, (counts.get(text) || 0) + 1);
+        });
+        const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+        return ranked.length ? ranked[0][0] : null;
+    }
+
+    async function fetchGetavName(slug, kind) {
+        const term = nameSearchTerm(slug);
+        if (!term) return null;
+        const url = 'https://getav.net/zh/search?q=' + encodeURIComponent(term);
+        try {
+            const res = await httpGet(url);
+            if (res.status < 200 || res.status >= 300) return null;
+            return parseGetavName(res.text, kind);
+        } catch (e) {
+            log('GetAV 译名反查失败 ' + term, e);
+            return null;
+        }
+    }
+
+    /** 填了 Key 才走：把未命中的原名批量译成简体中文 */
+    async function translateNamesBatch(names, kind) {
+        if (!names.length || !config.apiKey) return [];
+        const role = kind === 'maker' ? '日本成人影片制作商/片商名' : '日本成人影片演员名';
+        const messages = [
+            {
+                role: 'system',
+                content: '你是日本成人影片资料翻译专家。把用户给出的' + role + '数组逐条翻译成简体中文。' +
+                    '规则：1) 有通行中文译名用通行译名（如 Hikaru Miyanishi→宫西光、Machi Ikuno→幾野真知、Mousouzoku→妄想族）；' +
+                    '2) 没有通行译名时按日文读音自然音译，罗马音须还原为对应汉字；' +
+                    '3) 英文品牌名（如 Sex Agent）保留原文；4) 严格返回 JSON：{"translations": ["...", ...]}，顺序和数量与输入完全一致。',
+            },
+            { role: 'user', content: JSON.stringify(names) },
+        ];
+        let text;
+        try {
+            text = await chatCompletion(messages, true);
+        } catch (e) {
+            if (e.status === 400) text = await chatCompletion(messages, false, false);
+            else throw e;
+        }
+        const data = JSON.parse(text);
+        const content = data.choices[0].message.content;
+        let arr;
+        try {
+            arr = JSON.parse(content).translations;
+        } catch {
+            const m = content.match(/\[[\s\S]*\]/);
+            arr = m ? JSON.parse(m[0]) : null;
+        }
+        if (!Array.isArray(arr) || arr.length !== names.length) throw new Error('译名结果格式异常');
+        return arr;
+    }
+
+    let namesRunning = false;
+    async function enhance123avNames() {
+        if (SITE !== '123av' || !document.querySelector('h1.watch__title') || namesRunning) return;
+        // 演员/制作商 chip 都带 .chip，按 href 路径区分；类别/标签 chip 直接跳过。
+        // /en /cn /tw /ja /ko 各语言页结构一致，href 里的英文路径不变。
+        const chips = [...document.querySelectorAll('.watch__info-row dd.chips a.chip[href]')].filter((chip) => {
+            const href = chip.getAttribute('href') || '';
+            return /\/(?:actresses?|actors?|stars?|makers?|studios?)\//i.test(href);
+        });
+        if (!chips.length) return;
+        {
+            const todo = [];
+            chips.forEach((chip) => {
+                const href = chip.getAttribute('href') || '';
+                const kind = /\/(?:makers?|studios?)\//i.test(href) ? 'maker' : 'actor';
+                const slug = (href.split('/').filter(Boolean).pop() || '').toLowerCase();
+                // 首次记录原名，后续重跑（标题链观察器/定时补跑）不能把译文当原名覆盖 title
+                const original = chip.dataset.mveOriginal || (chip.textContent || '').trim();
+                if (original) chip.dataset.mveOriginal = original;
+                if (!slug || !original) return;
+                const key = kind + ':' + slug;
+                const hit = nameCache[key];
+                if (hit && hit.zh) {
+                    chip.textContent = hit.zh;
+                    chip.title = original;
+                    return;
+                }
+                if (hit && hit.miss && Date.now() - hit.miss < NAME_MISS_TTL) return;
+                todo.push({ chip, kind, slug, original, key });
+            });
+            if (!todo.length) return;
+            namesRunning = true;
+            try {
+                // 免费源：按 slug 逐条反查（一页通常 1~3 个名字），并发不超过 3
+                const freeHits = await Promise.all(todo.map((t) => fetchGetavName(t.slug, t.kind)));
+                const llmTodo = [];
+                let changed = false;
+                todo.forEach((t, i) => {
+                    const zh = freeHits[i];
+                    if (zh && zh !== t.original) {
+                        t.chip.textContent = zh;
+                        t.chip.title = t.original;
+                        nameCache[t.key] = { zh };
+                        changed = true;
+                    } else {
+                        llmTodo.push(t);
+                    }
+                });
+                if (changed) saveNameCache();
+                if (llmTodo.length && config.apiKey) {
+                    const zhArr = await translateNamesBatch(llmTodo.map((t) => nameSearchTerm(t.slug)), llmTodo[0].kind);
+                    let llmChanged = false;
+                    llmTodo.forEach((t, i) => {
+                        const zh = (zhArr[i] || '').trim();
+                        if (!zh || zh === t.original) return;
+                        t.chip.textContent = zh;
+                        t.chip.title = t.original;
+                        nameCache[t.key] = { zh, src: 'llm' };
+                        llmChanged = true;
+                    });
+                    if (llmChanged) saveNameCache();
+                }
+                // 明确查不到（且没走大模型）的名字记负缓存，避免每次刷新重复请求
+                const missNow = Date.now();
+                let missChanged = false;
+                llmTodo.forEach((t) => {
+                    if (config.apiKey && nameCache[t.key] && nameCache[t.key].zh) return;
+                    if (nameCache[t.key] && nameCache[t.key].miss && missNow - nameCache[t.key].miss < NAME_MISS_TTL) return;
+                    nameCache[t.key] = { miss: missNow };
+                    missChanged = true;
+                });
+                if (missChanged) saveNameCache();
+                lastError = null;
+            } catch (e) {
+                log('123AV 译名增强失败', e);
+            } finally {
+                namesRunning = false;
+            }
+        }
+    }
+
     /** 123AV 列表/轮播标题单行省略、相关侧栏 line-clamp 两行，统一放开让完整标题可见 */
     function init123avUi() {
         injectStyleOnce('mve-123av-full-title',
@@ -4066,6 +4349,8 @@
             '.vside__title{-webkit-line-clamp:unset !important;line-clamp:unset !important;' +
             'display:block !important;overflow:visible !important;white-space:normal !important;' +
             'overflow-wrap:break-word;}');
+        initFilm123avTab();
+        [600, 2200].forEach((ms) => setTimeout(() => safe('123av-names', enhance123avNames), ms));
     }
 
     function initMissavUi() {

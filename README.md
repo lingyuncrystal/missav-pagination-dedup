@@ -1,6 +1,6 @@
 # MissAV 综合增强（含 Jable / GetAV）
 
-适用于 [MissAV](https://missav.ws/)、[Jable](https://jable.tv/)、[GetAV](https://getav.net/) 与 [123AV](https://123av.com/) 的油猴（Tampermonkey / Violentmonkey）用户脚本：四站统一中文标题链 + 三站影片介绍 + MissAV 专属功能（翻页去重 / 片单网格化 / 预览独占 / 标题完整显示）+ Jable 标题增强 + GetAV 界面增强 + 123AV 标题修正与完整显示。脚本文件为 `missav-enhancer.user.js`。
+适用于 [MissAV](https://missav.ws/)、[Jable](https://jable.tv/)、[GetAV](https://getav.net/) 与 [123AV](https://123av.com/) 的油猴（Tampermonkey / Violentmonkey）用户脚本：四站统一中文标题链 + 四站影片介绍 + MissAV 专属功能（翻页去重 / 片单网格化 / 预览独占 / 标题完整显示）+ Jable 标题增强 + GetAV 界面增强 + 123AV 标题修正、完整显示、详情 Tab 与演员/制作商中文名。脚本文件为 `missav-enhancer.user.js`。
 
 > ⚠️ **改名提示（v4.1.0 起）**：`@name` 由「MissAV 综合增强（翻页去重 + 标题修正 + 片单网格化）」改为「MissAV 综合增强（含 Jable / GetAV）」，脚本管理器会视为新脚本。升级时请**先删除旧版，再安装新版**，否则同一页面会跑两份。标题缓存与 API Key 存在脚本管理器的脚本级存储里，删除旧脚本通常会一并清除，**建议升级前先在面板「导出配置+缓存」，装好新版后再「导入」**。
 
@@ -79,6 +79,10 @@ MissAV 详情页在原有 Tab 旁提供「影片介绍」；Jable 详情页有�
 
 `123av.com` / `123av.me` 的列表卡、首页轮播、详情页主标题与相关影片侧栏统一纳入上述中文标题链：番号从 `/<语言>/v/<番号>` 提取，`-Uncensored-Leaked` 等后缀自动剥离后跨站复用缓存。站点 `/cn` / `/tw` 自带的机翻中文不会被当成权威中文来源写入共享缓存；仅在填了 Key 且免费源未收录时，才按番号抓取 `/ja` 日文页原文交给大模型重译。列表/轮播标题放开单行省略、相关侧栏解除两行 `line-clamp`，长中文标题完整换行显示。
 
+详情页另在「详情」位置插入「详情 / 影片介绍」两枚 Tab，与 MissAV 同款：点击「影片介绍」才按番号查询 netflav（主源）+ 7mmtv（兜底），正文、图片与来源展示和 MissAV 完全一致，已查过的番号直接读缓存。
+
+演员与制作商名也统一译为中文：按「缓存 → GetAV 免费反查 → 大模型（填了 Key 才用）」解析。免费反查用 chip 链接里的罗马音 slug（如 `hikaru-miyanishi`）搜 GetAV 中文页，从结果里按出现次数取最可能的中文名（`Hikaru Miyanishi` → 宫西光、`Sex Agent/Mousouzoku` → 妄想族）；`/cn` `/tw` `/en` `/ja` `/ko` 各语言页都生效，日文页片假名（`宮西ﾋｶﾙ`）也能还原。未命中记 7 天负缓存避免反复请求；原名保留在 `title` 悬浮提示中，类别/标签不受影响。
+
 ## 设置面板
 
 页面右下角有浮动「译」按钮，点击打开设置面板。面板按「大模型与 Key / 功能开关 / 数据（缓存 / 备份）/ 诊断与重查」四组折叠，默认全部收缩：顶部常驻「保存并应用」，各组按需展开，手机上不再一屏铺满。
@@ -122,11 +126,11 @@ https://123av.me/*      https://www.123av.me/*
 | titles | 标题修正：隐藏 iframe 抓 `/ja/` 页面（站点有 Cloudflare 人机验证，fetch/XHR 拿不到未缓存页面，iframe 让浏览器自己完成验证）；大模型重译兼容 OpenAI 格式 `/chat/completions`（404 时自动发现可用模型），每批 ≤20 条，`response_format` 不支持时自动降级。Jable 走独立流程：按假名/汉字判定标题语言，中文加「字幕」徽章、日文记缓存后走同一套大模型翻译，中文原文不入缓存避免污染多站共用缓存 |
 | settings-ui | 浮动按钮 + 设置面板；大模型服务预设（`PROVIDERS`）下拉选择自动填地址/模型，旧配置按 baseUrl 反推归类；`GM_setValue` 持久缓存 slug → 日文/中文标题；Jable 上自动隐藏 MissAV 专属开关；MissAV Plus 重渲染标题时由 MutationObserver 防抖回写 |
 | getav-ui | GetAV 界面增强（原独立脚本并入）：解除标题截断、title 属性补全、列表页标题放大、订阅页三列网格；独立 MutationObserver 增量扫描新增节点 |
-| 123av | 123AV 标题修正与完整显示：采集 `.card__link` / `.featured__link` / `h1.watch__title`，番号剥 `-Uncensored-Leaked` 后缀复用跨站缓存；只把 `/ja` 原文记为 ja，站点的 `/tw` 机翻不入中文缓存；缺 Key 时只走免费源，填了 Key 才按真实路径抓 `/ja` 页做大模型兜底 |
+| 123av | 123AV 标题修正与完整显示 + 详情影片介绍 Tab + 演员/制作商中文名：采集 `.card__link` / `.featured__link` / `h1.watch__title`，番号剥 `-Uncensored-Leaked` 后缀复用跨站缓存；只把 `/ja` 原文记为 ja，站点的 `/tw` 机翻不入中文缓存；缺 Key 时只走免费源，填了 Key 才按真实路径抓 `/ja` 页做大模型兜底；详情 Tab 复用 netflav + 7mmtv 取数；译名按罗马音 slug 反查 GetAV，独立 nameCache 记录命中/未命中 |
 
 ## 版本
 
-当前版本：**4.0.31-dev.1**（研发版；正式版为 4.1.3），详见 [CHANGELOG](./CHANGELOG.md)。
+当前版本：**4.0.31-dev.2**（研发版；正式版为 4.1.3），详见 [CHANGELOG](./CHANGELOG.md)。
 
 ## 发布流程
 
