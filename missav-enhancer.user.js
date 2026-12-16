@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.7
-// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV 标题修正与完整显示、详情影片介绍 Tab、演员/制作商中文名、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名；译文文字统一缩至原字号 0.75 倍。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
+// @version      4.0.31-dev.8
+// @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员/制作商中文名、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名；译文文字统一缩至原字号 0.75 倍。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
 // @icon         https://missav.ws/favicon.ico
@@ -22,10 +22,16 @@
 // @match        *://*.getav.top/*
 // @match        *://getav.me/*
 // @match        *://*.getav.me/*
-// @match        https://123av.com/*
-// @match        https://www.123av.com/*
-// @match        https://123av.me/*
-// @match        https://www.123av.me/*
+// @match        https://123av.com/cn
+// @match        https://123av.com/cn/*
+// @match        https://www.123av.com/cn
+// @match        https://www.123av.com/cn/*
+// @match        https://123av.me/cn
+// @match        https://123av.me/cn/*
+// @match        https://www.123av.me/cn
+// @match        https://www.123av.me/cn/*
+// @include      /^https:\/\/(?:www\.)?123av\.com\/cn(?:[/?#]|$)/
+// @include      /^https:\/\/(?:www\.)?123av\.me\/cn(?:[/?#]|$)/
 // MissAV 经常更换域名后缀，用 @include 正则兜底所有 missav.<TLD> 变体
 // （正则要求 missav. 后紧跟纯字母 TLD 和 /，不会被 missav.evil.com 这类域名欺骗）
 // @include      /^https?:\/\/([^/]*\.)?missav\.[a-z]{2,}\//
@@ -70,6 +76,11 @@
         : /(^|\.)getav\.(?:net|co|live|top|me)$/i.test(location.hostname) ? 'getav'
         : /(^|\.)123av\.(?:com|me)$/i.test(location.hostname) ? '123av'
         : 'missav';
+
+    /** 123AV 只增强简体中文路径；运行时判断也覆盖同页语言切换，避免样式与译名留在其他语言页。 */
+    function is123avCnPage() {
+        return SITE === '123av' && /^\/cn(?:\/|$)/i.test(location.pathname);
+    }
 
     /** 统一日志（用 warn 级别，普通控制台过滤 info 时仍可见） */
     function log(...args) {
@@ -1711,6 +1722,7 @@
      */
     function collect123avCards() {
         const out = [];
+        if (!is123avCnPage()) return out;
         document.querySelectorAll('a.card__link[href*="/v/"], a.featured__link[href*="/v/"], a.vside[href*="/v/"]').forEach((anchor) => {
             const href = anchor.getAttribute('href') || '';
             let rawSlug = '';
@@ -1783,6 +1795,7 @@
 
     /** 123AV 主流程：免费中文链照常；缺中文且填了 Key 才抓 /ja 原文交给大模型 */
     async function enhance123avTitles() {
+        if (!is123avCnPage()) return;
         if (running) {
             rerunAfter = true;
             return;
@@ -4096,7 +4109,7 @@
 
     /** 详情页番号：/<语言>/v/<slug>，与标题链共用 baseCodeFromSlug 剥离版本后缀 */
     function film123avSlug() {
-        if (SITE !== '123av') return '';
+        if (!is123avCnPage()) return '';
         const match = location.pathname.match(/^\/[a-z-]+\/v\/([^/]+)\/?$/i);
         const slug = match ? baseCodeFromSlug(decodeURIComponent(match[1]).toLowerCase()) : '';
         return slug && /\d/.test(slug) ? slug : '';
@@ -4292,7 +4305,7 @@
 
     let namesRunning = false;
     async function enhance123avNames() {
-        if (SITE !== '123av' || !document.querySelector('h1.watch__title') || namesRunning) return;
+        if (!is123avCnPage() || !document.querySelector('h1.watch__title') || namesRunning) return;
         // 演员/制作商 chip 都带 .chip，按 href 路径区分；类别/标签 chip 直接跳过。
         // /en /cn /tw /ja /ko 各语言页结构一致，href 里的英文路径不变。
         const chips = [...document.querySelectorAll('.watch__info-row dd.chips a.chip[href]')].filter((chip) => {
@@ -4520,14 +4533,14 @@
     }
 
     async function enhance123avFollowedActresses() {
-        if (SITE !== '123av' || !/\/me\/actresses\/?$/.test(location.pathname)) return;
+        if (!is123avCnPage() || !/\/me\/actresses\/?$/.test(location.pathname)) return;
         await translate123avNameLinks([...document.querySelectorAll('a.acard[href*="/actresses/"] .acard__name')]);
     }
 
     /** 所有 123AV 页面演员名的统一批处理入口：页脚导航 + 演员专页 h1 + 女演员目录卡片。
      *  三者合并为一次调用，避免各自争用 nameLinksRunning 锁导致后跑的入口被静默跳过。 */
     async function enhance123avFooterActresses() {
-        if (SITE !== '123av') return;
+        if (!is123avCnPage()) return;
         const nodes = [...document.querySelectorAll('footer a[href*="/actresses/"]')];
         collect123avActressHero(nodes);
         collect123avDirectoryNames(nodes);
@@ -4536,7 +4549,7 @@
 
     /** 把演员专页 /<lang>/actresses/<slug> 的 h1.ahero__name 收进待译节点：无父链接，slug 从 URL 注入 dataset */
     function collect123avActressHero(nodes) {
-        if (!/^\/[a-z]{2}\/actresses\/[^/]+\/?$/.test(location.pathname)) return;
+        if (!is123avCnPage() || !/^\/cn\/actresses\/[^/]+\/?$/i.test(location.pathname)) return;
         const h1 = document.querySelector('h1.ahero__name');
         if (!h1) return;
         const slug = (location.pathname.split('/').filter(Boolean).pop() || '').toLowerCase();
@@ -4547,7 +4560,7 @@
 
     /** 演员专页标题译名入口：与页脚共用批处理，单独调用时也在演员专页范围内生效 */
     async function enhance123avActressHero() {
-        if (SITE !== '123av') return;
+        if (!is123avCnPage()) return;
         const nodes = [];
         collect123avActressHero(nodes);
         await translate123avNameLinks(nodes);
@@ -4555,13 +4568,13 @@
 
     /** 女演员目录 /<lang>/actresses：卡片名是 a.actress__name（罗马音），与「我的女演员」的 .acard__name 不同 */
     function collect123avDirectoryNames(nodes) {
-        if (!/^\/[a-z]{2}\/actresses\/?$/.test(location.pathname)) return;
+        if (!is123avCnPage() || !/^\/cn\/actresses\/?$/i.test(location.pathname)) return;
         nodes.push(...document.querySelectorAll('a.actress__name[href*="/actresses/"]'));
     }
 
     /** 目录页增量刷新补跑入口：只处理目录卡片，与统一批处理共用同一把锁 */
     async function enhance123avActressDirectory() {
-        if (SITE !== '123av') return;
+        if (!is123avCnPage()) return;
         const nodes = [];
         collect123avDirectoryNames(nodes);
         await translate123avNameLinks(nodes);
@@ -4569,7 +4582,7 @@
 
     /** 目录页的筛选/分页由 Alpine 增量刷新，新卡片出现时补跑一次 */
     function watch123avDirectoryNames() {
-        if (SITE !== '123av' || !/^\/[a-z]{2}\/actresses\/?$/.test(location.pathname)) return;
+        if (!is123avCnPage() || !/^\/[a-z]{2}\/actresses\/?$/.test(location.pathname)) return;
         const observer = new MutationObserver(() => {
             if (document.querySelector('a.actress__name[href*="/actresses/"]:not([data-mve-original])')) {
                 observer.disconnect();
@@ -4582,7 +4595,7 @@
 
     /** 列表可能由 Alpine 增量刷新，新卡片出现时补跑一次 */
     function watch123avFollowedNames() {
-        if (SITE !== '123av' || !/\/me\/actresses\/?$/.test(location.pathname)) return;
+        if (!is123avCnPage() || !/\/me\/actresses\/?$/.test(location.pathname)) return;
         const observer = new MutationObserver(() => {
             if (document.querySelector('a.acard[href*="/actresses/"] .acard__name:not([data-mve-original])')) {
                 observer.disconnect();
@@ -4595,7 +4608,10 @@
 
     /** 123AV 列表/轮播标题单行省略、相关侧栏 line-clamp 两行，统一放开让完整标题可见 */
     function init123avUi() {
+        if (!is123avCnPage()) return;
         injectStyleOnce('mve-123av-full-title',
+            // 与 GetAV 卡片标题的 15px 基准一致；脚本写入的中文译文仍按通用规则缩至 11.25px。
+            '.card__title,.featured__title,.vside__title{font-size:15px !important;}' +
             '.card__title,.featured__title,.card__link,.featured__link{' +
             'white-space:normal !important;overflow:visible !important;' +
             'text-overflow:clip !important;overflow-wrap:break-word;}' +
@@ -4603,15 +4619,22 @@
             'display:block !important;overflow:visible !important;white-space:normal !important;' +
             'overflow-wrap:break-word;}');
         initFilm123avTab();
-        [600, 2200].forEach((ms) => setTimeout(() => safe('123av-names', enhance123avNames), ms));
-        [600, 2200].forEach((ms) => setTimeout(() => safe('123av-footer-names', enhance123avFooterActresses), ms));
-        [600, 2200].forEach((ms) => setTimeout(() => safe('123av-hero-name', enhance123avActressHero), ms));
-        if (/\/me\/actresses\/?$/.test(location.pathname)) {
-            watch123avFollowedNames();
-            [600, 2200].forEach((ms) => setTimeout(() => safe('123av-followed-names', enhance123avFollowedActresses), ms));
-        }
+        const runNames = () => {
+            if (!is123avCnPage()) return;
+            safe('123av-names', enhance123avNames);
+            // 页脚、演员专页与目录必须同批处理，不能拆成会争用 nameLinksRunning 锁的入口。
+            safe('123av-footer-names', enhance123avFooterActresses);
+            if (/\/me\/actresses\/?$/.test(location.pathname)) {
+                safe('123av-followed-names', enhance123avFollowedActresses);
+            }
+        };
+        // 冷启动立即跑，不等首个 800ms 标题定时器；load 与多轮补跑覆盖慢资源和 Alpine 晚渲染。
+        runNames();
+        [600, 2200, 6000].forEach((ms) => setTimeout(runNames, ms));
+        window.addEventListener('load', runNames, { once: true });
+        if (/\/me\/actresses\/?$/.test(location.pathname)) watch123avFollowedNames();
         // 目录卡片已并入 123av-footer-names 的统一批处理，这里只挂增量刷新观察器
-        if (/^\/[a-z]{2}\/actresses\/?$/.test(location.pathname)) watch123avDirectoryNames();
+        if (/^\/cn\/actresses\/?$/i.test(location.pathname)) watch123avDirectoryNames();
     }
 
     function initMissavUi() {
@@ -4755,11 +4778,16 @@
      */
     function scheduleTitleRuns() {
         if (!config.titlesEnabled) return;
+        // 123AV 冷启动先立即执行，不能等首轮定时器；其余站点保持既有节奏。
+        if (SITE === '123av') safe('titles', enhanceTitles);
         [800, 2500, 6000].forEach((ms) => setTimeout(() => safe('titles', enhanceTitles), ms));
         window.addEventListener('pageshow', () => safe('titles', enhanceTitles));
+        if (SITE === '123av') window.addEventListener('load', () => safe('titles', enhanceTitles), { once: true });
     }
 
     function init() {
+        // 元数据已限制 123AV 只匹配 /cn；这里再防同页语言切换后直接调用初始化。
+        if (SITE === '123av' && !is123avCnPage()) return;
         // 极端环境兜底：部分手机浏览器在 document-idle 时 body 尚未就绪，
         // appendChild 会抛错——等 body 出现再初始化（最多约 10 秒）
         if (!document.body) {

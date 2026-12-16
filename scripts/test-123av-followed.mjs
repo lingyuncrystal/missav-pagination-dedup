@@ -19,6 +19,7 @@ function extractFunction(start, end) {
 
 /* ---------------- 头部、选择器与调度 ---------------- */
 
+const cnGuardSnippet = extractFunction('    function is123avCnPage()', '    /** 统一日志');
 const header = source.slice(0, source.indexOf('// ==/UserScript=='));
 assert(/^\/\/ @version\s+4\.0\.\d+-dev\.\d+$/m.test(header), 'dev 版本号符合 publish-dev.sh 规则');
 assert(header.includes('我的女演员'), '脚本描述包含「我的女演员」译名');
@@ -143,7 +144,7 @@ async function runEnhance(nodes, cache, which = 'enhance123avFollowedActresses',
     const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL',
         'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
         'scaleTranslatedFont', 'mapWithLimit',
-        `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${helperSnippet} ${enhanceSnippet}; return ${which};`)(...stubs.args);
+        `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${cnGuardSnippet} ${helperSnippet} ${enhanceSnippet}; return ${which};`)(...stubs.args);
     await fn();
     return { saved, scaled: stubs.scaled, concurrency: stubs.concurrency };
 }
@@ -151,6 +152,10 @@ const cachedNode = makeNode('/cn/actresses/honjo-bell', 'Honjo Bell');
 await runEnhance([cachedNode], { 'actor:honjo-bell': { zh: '本庄铃' } });
 assert(cachedNode.textContent === '本庄铃' && cachedNode.title === 'Honjo Bell' && cachedNode.dataset.mveOriginal === 'Honjo Bell',
     '命中跨页共享缓存时直接换名，并保留原始罗马音');
+const otherLanguageNode = makeNode('/tw/actresses/honjo-bell', 'Honjo Bell');
+await runEnhance([otherLanguageNode], { 'actor:honjo-bell': { zh: '本庄铃' } }, 'enhance123avFollowedActresses', '/tw/me/actresses');
+assert(otherLanguageNode.textContent === 'Honjo Bell' && !otherLanguageNode.dataset.mveOriginal,
+    '其他语言的我的女演员页不读取缓存也不改写 DOM');
 
 const freshNode = makeNode('/cn/actresses/honjo-bell', 'Honjo Bell');
 const missNode = makeNode('/cn/actresses/nagi-hikaru', 'Nagi Hikaru');
@@ -172,12 +177,13 @@ assert(footerNode.textContent === '本庄铃' && footerNode.title === 'Honjo Bel
 /* ---------------- 演员专页 h1.ahero__name 译名 ---------------- */
 
 assert(source.includes("document.querySelector('h1.ahero__name')") &&
-    source.includes('/^\\/[a-z]{2}\\/actresses\\/[^/]+\\/?$/'),
-    '演员专页标题只在 /<lang>/actresses/<slug> 页激活');
+    source.includes('/^\\/cn\\/actresses\\/[^/]+\\/?$/i'),
+    '演员专页标题只在 /cn/actresses/<slug> 页激活');
 assert(source.includes('h1.dataset.mveSlug = slug') && source.includes('node.dataset.mveSlug ||'),
     '无父链接的 h1 从 URL 注入 slug，译名函数优先用它取缓存键');
-assert(source.includes("safe('123av-hero-name', enhance123avActressHero)"),
-    '演员专页标题译名纳入 init123avUi 定时调度');
+assert(source.includes("safe('123av-footer-names', enhance123avFooterActresses)") &&
+    !source.includes("safe('123av-hero-name', enhance123avActressHero)"),
+    '演员专页标题并入页脚统一批处理，避免独立入口争用译名锁');
 assert(source.includes('collect123avActressHero(nodes);'),
     '页脚批处理把演员专页 h1 收进同批，避免与标题译名争用 nameLinksRunning 锁');
 
@@ -196,7 +202,7 @@ async function runHero(pathname, cache, heroNode) {
     const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL',
         'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
         'scaleTranslatedFont', 'mapWithLimit',
-        `let lastError = null; let safe = () => {}; ${helperSnippet} ${heroSnippet}; return enhance123avActressHero;`)(...stubs.args);
+        `let lastError = null; let safe = () => {}; ${cnGuardSnippet} ${helperSnippet} ${heroSnippet}; return enhance123avActressHero;`)(...stubs.args);
     await fn();
     return saved;
 }
@@ -217,12 +223,16 @@ const heroSkipped = makeHeroNode('Honjo Bell');
 await runHero('/cn/me/actresses', {}, heroSkipped);
 assert(heroSkipped.textContent === 'Honjo Bell' && !heroSkipped.dataset.mveSlug,
     '/me/actresses 等非演员专页不触发标题译名');
+const heroOtherLanguage = makeHeroNode('Honjo Bell');
+await runHero('/tw/actresses/honjo-bell', { 'actor:honjo-bell': { zh: '本庄铃' } }, heroOtherLanguage);
+assert(heroOtherLanguage.textContent === 'Honjo Bell' && !heroOtherLanguage.dataset.mveSlug,
+    '其他语言演员专页不触发标题译名');
 
 /* ---------------- 女演员目录 /<lang>/actresses ---------------- */
 
 assert(source.includes("document.querySelectorAll('a.actress__name[href*=\"/actresses/\"]')") &&
-    source.includes('/^\\/[a-z]{2}\\/actresses\\/?$/'),
-    '目录页按 a.actress__name 采集，路径限定 /<lang>/actresses');
+    source.includes('/^\\/cn\\/actresses\\/?$/i'),
+    '目录页按 a.actress__name 采集，路径限定 /cn/actresses');
 assert(source.includes('collect123avDirectoryNames(nodes);') &&
     source.includes('watch123avDirectoryNames();'),
     '目录卡片并入统一批处理，并带增量刷新观察器');
@@ -238,7 +248,7 @@ async function runDirectory(pathname, nodes, cache) {
     const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL',
         'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
         'scaleTranslatedFont', 'mapWithLimit',
-        `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${helperSnippet} ${dirSnippet}; return enhance123avActressDirectory;`)(...stubs.args);
+        `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${cnGuardSnippet} ${helperSnippet} ${dirSnippet}; return enhance123avActressDirectory;`)(...stubs.args);
     await fn();
     return { saved, scaled: stubs.scaled, concurrency: stubs.concurrency };
 }
@@ -254,6 +264,9 @@ assert(dirFresh.textContent === '本庄铃' && dirRes.concurrency[0].limit === 3
 const dirSkipped = makeNode('/cn/actresses/honjo-bell', 'Honjo Bell');
 await runDirectory('/cn/actresses/honjo-bell', [dirSkipped], { 'actor:honjo-bell': { zh: '本庄铃' } });
 assert(dirSkipped.textContent === 'Honjo Bell', '演员专页不触发目录页译名');
+const dirOtherLanguage = makeNode('/tw/actresses/yui-hatano', 'Yui Hatano');
+await runDirectory('/tw/actresses', [dirOtherLanguage], { 'actor:yui-hatano': { zh: '波多野结衣' } });
+assert(dirOtherLanguage.textContent === 'Yui Hatano', '其他语言目录页不触发译名');
 
 /* ---------------- 译文文字字号缩放 0.75 倍 ---------------- */
 

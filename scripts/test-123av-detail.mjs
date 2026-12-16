@@ -27,17 +27,21 @@ assert(header.includes('演员/制作商中文名'), '脚本描述包含新增�
 
 assert(source.includes("const film123avState = { installed: false, active: false, loading: false, observer: null };"),
     '123AV 影片介绍有独立状态机');
-assert(source.includes("if (SITE !== '123av') return '';") && /function film123avSlug\(\)/.test(source),
-    '影片介绍只在 123AV 站点激活');
+assert(source.includes("if (!is123avCnPage()) return '';") && /function film123avSlug\(\)/.test(source),
+    '影片介绍只在 123AV /cn 页面激活');
 
+const cnGuardSnippet = extractFunction('    function is123avCnPage()', '    /** 统一日志');
 const slugSnippet = extractFunction('    function film123avSlug()', '    function initFilm123avStyles()');
+const filmLocation = { pathname: '/cn/v/mida-903-uncensored-leaked' };
 const film123avSlug = new Function('SITE', 'location', 'baseCodeFromSlug',
-    `${slugSnippet}; return film123avSlug;`)(
+    `${cnGuardSnippet} ${slugSnippet}; return film123avSlug;`)(
     '123av',
-    { pathname: '/cn/v/mida-903-uncensored-leaked' },
+    filmLocation,
     (raw) => String(raw || '').replace(/-(chinese-subtitle|english-subtitle|uncensored-leaked|uncensored-leak|uncensored)$/i, '')
 );
 assert(film123avSlug() === 'mida-903', '详情页番号从 /cn/v/<slug> 提取并剥离版本后缀');
+filmLocation.pathname = '/tw/v/mida-903-uncensored-leaked';
+assert(film123avSlug() === '', '同页切换到其他语言后不再启用影片介绍');
 assert(/function film123avSlug\(\)[\s\S]*?\/\^\\\[a-z-\]\+\\\/v\\\//.test(slugSnippet) ||
     /pathname\.match\(\/\^\\\/\[a-z-\]\+\\\/v\\\//.test(slugSnippet),
     '番号提取限定 /<语言>/v/ 详情路径');

@@ -20,12 +20,19 @@ function assert(condition, message) {
 /* ---------------- 头部：域名匹配与版本 ---------------- */
 
 const header = source.slice(0, source.indexOf('// ==/UserScript=='));
-assert(header.includes('// @match        https://123av.com/*'), '主域名 123av.com 已加入 @match');
-assert(header.includes('// @match        https://www.123av.com/*'), 'www.123av.com 已加入 @match');
-assert(header.includes('// @match        https://123av.me/*'), '旧域名 123av.me 已加入 @match');
-assert(/^\/\/ @version\s+4\.0\.\d+-dev\.\d+$/m.test(header), 'dev 版本号符合 publish-dev.sh 规则');
+for (const host of ['123av.com', 'www.123av.com', '123av.me', 'www.123av.me']) {
+    assert(header.includes(`// @match        https://${host}/cn\n`), `${host} 精确匹配无尾斜杠的 /cn`);
+    assert(header.includes(`// @match        https://${host}/cn/*`), `${host} 匹配 /cn 子路径`);
+}
+assert(!header.includes('// @match        https://123av.com/*') &&
+    !header.includes('// @match        https://123av.me/*'), '123AV 不再匹配其他语言路径');
+const comInclude = /^https:\/\/(?:www\.)?123av\.com\/cn(?:[/?#]|$)/;
+assert(header.includes('// @include      /^https:\\/\\/(?:www\\.)?123av\\.com\\/cn(?:[/?#]|$)/') &&
+    comInclude.test('https://123av.com/cn?from=share') && !comInclude.test('https://123av.com/cnfoo'),
+    '@include 覆盖无尾斜杠且带查询参数的 /cn 入口，同时排除 /cnfoo');
+assert(/^\/\/ @version\s+\d+\.\d+\.\d+(?:-dev\.\d+)?$/m.test(header), '版本号为 dev 或正式语义化格式');
 
-/* ---------------- SITE 识别 ---------------- */
+/* ---------------- SITE 与 /cn 运行时门控 ---------------- */
 
 const siteExpr = source.match(/const SITE = ([\s\S]*?);\n/)[1];
 const getSite = new Function('location', `return (${siteExpr});`);
@@ -34,6 +41,14 @@ assert(getSite({ hostname: 'www.123av.me' }) === '123av', 'www.123av.me 识别�
 assert(getSite({ hostname: 'missav.ws' }) === 'missav', 'MissAV 识别不受影响');
 assert(getSite({ hostname: 'jable.tv' }) === 'jable', 'Jable 识别不受影响');
 assert(getSite({ hostname: 'getav.net' }) === 'getav', 'GetAV 识别不受影响');
+
+const cnGuardSnippet = extractFunction('    function is123avCnPage()', '    /** 统一日志');
+const makeCnGuard = (site, pathname) => new Function('SITE', 'location', `${cnGuardSnippet}; return is123avCnPage();`)(
+    site, { pathname }
+);
+assert(makeCnGuard('123av', '/cn') && makeCnGuard('123av', '/cn/v/start-679'), '运行时门控接受 /cn 与其子路径');
+assert(!makeCnGuard('123av', '/tw/v/start-679') && !makeCnGuard('123av', '/ja'), '其他语言页不执行 123AV 增强');
+assert(!makeCnGuard('123av', '/cnfoo') && !makeCnGuard('missav', '/cn'), '语言段必须完整且仅对 123AV 生效');
 
 /* ---------------- 番号后缀剥离 ---------------- */
 
@@ -58,7 +73,7 @@ function slugFromHref(href) {
 const collectSnippet = extractFunction('    function collect123avCards()', '    /** 无需网络的 DOM 处理');
 const makeCollector = new Function(
     'document', 'slugFromHref', 'location',
-    `${collectSnippet}; return collect123avCards;`
+    `const SITE = '123av'; ${cnGuardSnippet} ${collectSnippet}; return collect123avCards;`
 );
 
 function cardLink(href, innerTag) {
@@ -72,8 +87,8 @@ function cardLink(href, innerTag) {
 }
 
 {
-    const listLink = cardLink('/tw/v/start-679', 'h3');
-    const homeLink = cardLink('/tw/v/mida-903-uncensored-leaked', 'h2');
+    const listLink = cardLink('/cn/v/start-679', 'h3');
+    const homeLink = cardLink('/cn/v/mida-903-uncensored-leaked', 'h2');
     const document = {
         querySelectorAll: (sel) => {
             assert(sel.includes('a.card__link') && sel.includes('a.featured__link') && sel.includes('a.vside'), '选择器覆盖列表/轮播/相关侧栏标题链接');
@@ -81,7 +96,7 @@ function cardLink(href, innerTag) {
         },
         querySelector: () => null,
     };
-    const collect = makeCollector(document, slugFromHref, { href: 'https://123av.com/tw/new', origin: 'https://123av.com', pathname: '/tw/new' });
+    const collect = makeCollector(document, slugFromHref, { href: 'https://123av.com/cn/new', origin: 'https://123av.com', pathname: '/cn/new' });
     const cards = collect();
     assert(cards.length === 2, '列表卡与首页轮播卡都进入采集结果');
     assert(cards[0].slug === 'start-679' && cards[0].rawSlug === 'start-679', '列表卡番号与原始路径正确');
@@ -94,9 +109,9 @@ function cardLink(href, innerTag) {
     const h1 = { textContent: 'MIDA-903-Uncensored-Leaked — 旦那直送おま●こレンタル' };
     const document = { querySelectorAll: () => [], querySelector: (sel) => (sel === 'h1.watch__title' ? h1 : null) };
     const collect = makeCollector(document, slugFromHref, {
-        href: 'https://123av.com/ja/v/mida-903-uncensored-leaked',
+        href: 'https://123av.com/cn/v/mida-903-uncensored-leaked',
         origin: 'https://123av.com',
-        pathname: '/ja/v/mida-903-uncensored-leaked',
+        pathname: '/cn/v/mida-903-uncensored-leaked',
     });
     const cards = collect();
     assert(cards.length === 1 && cards[0].isDetail && cards[0].anchor === h1, '详情页 h1.watch__title 进入采集结果');
@@ -108,9 +123,19 @@ function cardLink(href, innerTag) {
     const collect = makeCollector(
         { querySelectorAll: () => [], querySelector: () => h1 },
         slugFromHref,
-        { href: 'https://123av.com/ja/v/mida-903', origin: 'https://123av.com', pathname: '/ja/v/mida-903' }
+        { href: 'https://123av.com/cn/v/mida-903', origin: 'https://123av.com', pathname: '/cn/v/mida-903' }
     );
     assert(collect().length === 0, '标题不含番号的 404 页不进入采集，避免污染缓存');
+}
+
+{
+    const listLink = cardLink('/tw/v/start-679', 'h3');
+    const collect = makeCollector(
+        { querySelectorAll: () => [listLink], querySelector: () => null },
+        slugFromHref,
+        { href: 'https://123av.com/tw/v/start-679', origin: 'https://123av.com', pathname: '/tw/v/start-679' }
+    );
+    assert(collect().length === 0, '即使同页切到 /tw，采集器也立即停用');
 }
 
 /* ---------------- /ja 日文原文解析 ---------------- */
@@ -127,12 +152,20 @@ assert(parse123avJaTitle('<h1 class="watch__title">MIDA-903 — 旦那直送お�
 assert(parse123avJaTitle('<h1 class="watch__title">START-679 — 街頭調査</h1>', 'mida-903') === null, '番号不吻合时拒绝入库');
 assert(parse123avJaTitle('<html><body>404</body></html>', 'mida-903') === null, '无 h1 的页面返回 null');
 
-/* ---------------- 完整显示样式与流程分发 ---------------- */
+/* ---------------- 完整显示、GetAV 同字号与首访调度 ---------------- */
 
 assert(source.includes("injectStyleOnce('mve-123av-full-title'"), '123AV 标题完整显示样式已注入');
 assert(/\.card__title,\.featured__title,\.card__link,\.featured__link\{/.test(source), '样式覆盖列表与首页轮播标题');
 assert(/\.vside__title\{-webkit-line-clamp:unset/.test(source), '相关侧栏标题解除 line-clamp 两行截断');
+assert(source.includes('.card__title,.featured__title,.vside__title{font-size:15px !important;}'),
+    '123AV 卡片、轮播和侧栏标题使用 GetAV 同款 15px 基准');
 assert(source.includes("if (SITE === '123av') return enhance123avTitles();"), 'enhanceTitles 分发到 123AV 流程');
 assert(source.includes("if (SITE === '123av') safe('123av-ui', init123avUi);"), 'init 启动 123AV 界面增强');
+assert(source.includes("if (SITE === '123av') safe('titles', enhanceTitles);"),
+    '123AV 冷启动立即执行标题链，不必等刷新或首个定时器');
+assert(source.includes("if (SITE === '123av') window.addEventListener('load', () => safe('titles', enhanceTitles), { once: true });"),
+    '123AV 在 load 时再补跑一次标题链');
+assert(source.includes('runNames();') && source.includes('[600, 2200, 6000].forEach((ms) => setTimeout(runNames, ms));'),
+    '演员译名立即执行并保留多轮补跑');
 
 console.log('123AV 标题适配单测全部通过');
