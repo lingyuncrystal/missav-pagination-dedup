@@ -159,19 +159,21 @@ assert(source.includes("injectStyleOnce('mve-123av-full-title'"), '123AV 标题�
 assert(/\.card__title,\.featured__title,\.card__link,\.featured__link\{/.test(source), '样式覆盖列表与首页轮播标题');
 assert(/\.vside__title\{-webkit-line-clamp:unset/.test(source), '相关侧栏标题解除 line-clamp 两行截断');
 assert(source.includes('font-size:15px !important;line-height:1.4 !important;'),
-    '123AV 卡片、轮播和侧栏标题使用 GetAV 同款 15px / 1.4 行高');
+    '123AV 桌面标题使用 GetAV 同款 15px / 1.4 行高');
+assert(source.includes('@media (max-width:767px)') && source.includes('font-size:16px !important;') &&
+    source.includes('@media (max-width:639px)') && source.includes('font-size:13px !important;'),
+    '123AV 跟随 GetAV 实测响应式字号：手机 13px、小平板 16px、桌面 15px');
 const normalize123avTitleStyle = new Function(`${normalizerSnippet}; return normalize123avTitleStyle;`)();
 const styleNode = {
     dataset: { mveFontScaled: '1' },
     style: {
-        values: {}, priorities: {},
-        setProperty(k, v, p) { this.values[k] = v; this.priorities[k] = p; },
+        values: { 'font-size': '11.25px', 'line-height': '1.35' },
+        removeProperty(k) { delete this.values[k]; },
     },
 };
 normalize123avTitleStyle(styleNode);
-assert(styleNode.style.values['font-size'] === '15px' && styleNode.style.values['line-height'] === '1.4' &&
-    styleNode.style.priorities['font-size'] === 'important' && styleNode.style.priorities['line-height'] === 'important',
-    '标题在采集阶段即固定字号和行高，不等待翻译结果');
+assert(!styleNode.style.values['font-size'] && !styleNode.style.values['line-height'],
+    '采集时清除旧内联字号和行高，让响应式 CSS 在翻译前后一致生效');
 assert(!styleNode.dataset.mveFontScaled, '清除旧版译文缩放标记，避免残留 11.25px 内联字号');
 assert(source.includes("if (SITE === '123av') return enhance123avTitles();"), 'enhanceTitles 分发到 123AV 流程');
 assert(source.includes("if (SITE === '123av') safe('123av-ui', init123avUi);"), 'init 启动 123AV 界面增强');

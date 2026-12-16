@@ -125,7 +125,7 @@ function makeStubs(pathname, nodes, cache, saved) {
         scaled, concurrency,
         args: [
             '123av', { pathname }, { querySelectorAll: () => [...nodes], querySelector: () => nodes[0] || null },
-            cache, 1000,
+            cache, 1000, 2,
             async (slug) => (slug === 'honjo-bell' ? '本庄铃' : null),
             async () => [], { apiKey: '' }, () => saved.push('save'),
             (el) => scaled.push(el),
@@ -141,7 +141,7 @@ function makeStubs(pathname, nodes, cache, saved) {
 async function runEnhance(nodes, cache, which = 'enhance123avFollowedActresses', pathname = '/cn/me/actresses') {
     const saved = [];
     const stubs = makeStubs(pathname, nodes, cache, saved);
-    const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL',
+    const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL', 'NAME_MISS_VERSION',
         'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
         'scaleTranslatedFont', 'mapWithLimit',
         `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${cnGuardSnippet} ${helperSnippet} ${enhanceSnippet}; return ${which};`)(...stubs.args);
@@ -168,6 +168,56 @@ assert(concurrency.length === 1 && concurrency[0].limit === 3 && concurrency[0].
     '批量反查走有限并发池（上限 3）');
 assert(cache['actor:nagi-hikaru'] && cache['actor:nagi-hikaru'].miss && !missNode.title,
     '查不到的名字记负缓存且不改 DOM');
+
+const progressiveNodes = [
+    makeNode('/cn/actresses/honjo-bell', 'Honjo Bell'),
+    makeNode('/cn/actresses/nagi-hikaru', 'Nagi Hikaru'),
+];
+const progressiveStubs = makeStubs('/cn/me/actresses', progressiveNodes, {}, []);
+let secondTextAfterFirst = '';
+progressiveStubs.args[11] = async (items, limit, fn) => {
+    const out = new Array(items.length);
+    for (let i = 0; i < items.length; i++) {
+        out[i] = await fn(items[i], i);
+        if (i === 0) secondTextAfterFirst = progressiveNodes[1].textContent;
+    }
+    return out;
+};
+const progressiveFn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL', 'NAME_MISS_VERSION',
+    'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache', 'scaleTranslatedFont', 'mapWithLimit',
+    `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${cnGuardSnippet} ${helperSnippet} ${enhanceSnippet}; return enhance123avFollowedActresses;`)(...progressiveStubs.args);
+await progressiveFn();
+assert(progressiveNodes[0].textContent === '本庄铃' && secondTextAfterFirst === 'Nagi Hikaru',
+    '每个名字查到就立即写回，不等待整批最慢请求');
+
+const queueNodes = [makeNode('/cn/actresses/honjo-bell', 'Honjo Bell')];
+const queueSecond = makeNode('/cn/actresses/yui-tenma', 'Yui Tenma');
+const queueStubs = makeStubs('/cn/me/actresses', queueNodes, {}, []);
+queueStubs.args[6] = async (slug) => ({ 'honjo-bell': '本庄铃', 'yui-tenma': '天马唯' }[slug] || null);
+let queueFn;
+let queued = false;
+queueStubs.args[11] = async (items, limit, fn) => {
+    const out = new Array(items.length);
+    for (let i = 0; i < items.length; i++) {
+        if (!queued) {
+            queued = true;
+            queueNodes.push(queueSecond);
+            await queueFn(); // 运行中再次采集：新节点应入队，而不是被运行锁丢弃
+        }
+        out[i] = await fn(items[i], i);
+    }
+    return out;
+};
+queueFn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL', 'NAME_MISS_VERSION',
+    'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache', 'scaleTranslatedFont', 'mapWithLimit',
+    `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${cnGuardSnippet} ${helperSnippet} ${enhanceSnippet}; return enhance123avFollowedActresses;`)(...queueStubs.args);
+await queueFn();
+assert(queueSecond.textContent === '天马唯' && queueSecond.title === 'Yui Tenma',
+    '查询期间新增的姓名节点进入下一轮队列并完成翻译');
+
+const oldMissNode = makeNode('/cn/actresses/honjo-bell', 'Honjo Bell');
+await runEnhance([oldMissNode], { 'actor:honjo-bell': { miss: Date.now() } });
+assert(oldMissNode.textContent === '本庄铃', '旧版无策略编号的负缓存不会挡住新版重试');
 
 const footerNode = makeNode('/cn/actresses/honjo-bell', 'Honjo Bell');
 await runEnhance([footerNode], { 'actor:honjo-bell': { zh: '本庄铃' } }, 'enhance123avFooterActresses');
@@ -199,7 +249,7 @@ const heroSnippet = extractFunction('    /** 把演员专页 /<lang>/actresses/<
 async function runHero(pathname, cache, heroNode) {
     const saved = [];
     const stubs = makeStubs(pathname, [heroNode], cache, saved);
-    const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL',
+    const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL', 'NAME_MISS_VERSION',
         'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
         'scaleTranslatedFont', 'mapWithLimit',
         `let lastError = null; let safe = () => {}; ${cnGuardSnippet} ${helperSnippet} ${heroSnippet}; return enhance123avActressHero;`)(...stubs.args);
@@ -245,7 +295,7 @@ const dirSnippet = extractFunction('    /** 女演员目录 /<lang>/actresses', 
 async function runDirectory(pathname, nodes, cache) {
     const saved = [];
     const stubs = makeStubs(pathname, nodes, cache, saved);
-    const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL',
+    const fn = new Function('SITE', 'location', 'document', 'nameCache', 'NAME_MISS_TTL', 'NAME_MISS_VERSION',
         'fetchFollowedName', 'translateNamesBatch', 'config', 'saveNameCache',
         'scaleTranslatedFont', 'mapWithLimit',
         `let lastError = null; let safe = () => {}; let MutationObserver = class {}; let setTimeout = () => {}; ${cnGuardSnippet} ${helperSnippet} ${dirSnippet}; return enhance123avActressDirectory;`)(...stubs.args);
@@ -283,7 +333,7 @@ fontScale(fsNode);
 assert(fsNode.style['font-size'] === '11.25px', '重跑不重复缩放（幂等）');
 assert(source.includes('if (isTranslated) scaleTranslatedFont(el)') &&
     source.includes("setTextSafe(anchor, want, SITE !== '123av')"),
-    '其他站标题译文写回时缩放；123AV 标题固定 15px / 1.4，补全原文不受影响');
+    '其他站标题译文写回时缩放；123AV 标题按 GetAV 响应式字号 / 1.4 行高，补全原文不受影响');
 assert(source.includes('scaleTranslatedFont(t.node);') && source.includes('scaleTranslatedFont(chip);'),
     '译名链路各写回点均缩放');
 

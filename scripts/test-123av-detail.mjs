@@ -117,6 +117,16 @@ assert(parseGetavName(actorHtml, 'maker') === null, '演员链接不会被误当
 const makerHtml = '<a href="/zh/makers/3">妄想族</a><a href="/zh/makers/3">妄想族</a><a href="/zh/makers/9">MOODYZ</a>';
 assert(parseGetavName(makerHtml, 'maker') === '妄想族', '制作商中文名同样按出现次数提取');
 
+const makerSourceSnippet = extractFunction('    function parse123avMakerName(html, slug)', '    async function fetch123avMakerName');
+const parse123avMakerName = new Function('DOMParser', 'HAN_RE', `${makerSourceSnippet}; return parse123avMakerName;`)(
+    DOMParserStub, /[一-鿿]/);
+const makerJaHtml = '<a href="/ja/makers/sex-agentmousouzoku">Sex Agent/妄想族</a>';
+assert(parse123avMakerName(makerJaHtml, 'sex-agentmousouzoku') === '妄想族',
+    '123AV 日文详情按制作商链接精确提取中文原名');
+assert(parse123avMakerName('<a href="/ja/makers/premium">Premium</a>', 'premium') === '',
+    '纯英文制作商不误判为中文');
+assert(parse123avMakerName(makerJaHtml, 'other-maker') === '', '制作商 slug 不匹配时拒绝取错名字');
+
 /* ---------------- 译名流程：免费源优先、Key 兜底 ---------------- */
 
 assert(source.includes("const url = 'https://getav.net/zh/search?q=' + encodeURIComponent(term);"),
@@ -126,8 +136,12 @@ assert(source.includes('if (!names.length || !config.apiKey) return [];'),
 assert(/有通行中文译名用通行译名/.test(source) && /Mousouzoku→妄想族/.test(source),
     '大模型提示词包含演员与制作商的通行译名规则');
 assert(source.includes('chip.title = original'), '替换后 title 保留原名供核对');
-assert(source.includes("if (hit && hit.miss && Date.now() - hit.miss < NAME_MISS_TTL) return;"),
-    '未命中记录负缓存，避免每次刷新重复请求');
+assert(source.includes("t.kind === 'maker' ? await fetch123avMakerName(t.slug)"),
+    '制作商优先读取 123AV 日文详情，再回退 GetAV 搜索');
+assert(source.includes('hit.missVersion === NAME_MISS_VERSION') && source.includes('missVersion: NAME_MISS_VERSION'),
+    '负缓存带策略版本，旧失败记录不会挡住新版首次重试');
+assert(source.includes('let namesRerun = false;') && source.includes("safe('123av-names-rerun', enhance123avNames)"),
+    '详情查询期间发生 DOM 重建时自动补跑，不静默丢任务');
 assert(source.includes("return /\\/(?:actresses?|actors?|stars?|makers?|studios?)\\//i.test(href);"),
     '只改写演员/制作商 chip，跳过类别与标签');
 assert(source.includes("safe('123av-names', enhance123avNames)"), '译名增强纳入定时调度并带容错');
