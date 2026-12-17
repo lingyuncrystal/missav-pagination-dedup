@@ -1,5 +1,11 @@
 # Changelog
 
+## [4.0.31-dev.28] - 2026-12-17
+
+- **修复 GetAV 手机左侧菜单完全不命中**：真站当前侧栏使用 `fixed inset-y-0 start-0`，且没有 `data-state="open"`；dev.26 只匹配 `left-0[data-state="open"]`，导致规则从未生效。现加入当前结构选择器并保留旧 Dialog / Vaul 兼容。390px 视口实测三组菜单均为两列，列宽 113px、间距 6px、最小触摸高度 40px。
+- **预览改为直接替换 MissAV MP4**：按用户要求撤销 dev.27 的 Manko 查询、HLS / hls.js 与 60 秒限制。原预览 `play` 后立即按番号和卡片版本换成 `https://d.surrit.com/<番号>-<版本>/preview.mp4`；无码卡优先 `-uncensored-leak`，字幕卡优先 `-chinese-subtitle`，媒体错误依次尝试其他版本，全部失败恢复原 MP4，保留原站 `loop`。
+- **验证**：MIDE-646 与 MIDA-902 的 `-uncensored-leak/preview.mp4` 均实测可读取，时长分别约 8.77 / 8.48 秒；隔离旧版监听后，新模块在真实浏览器中同步生成正确的 MIDA-902 MP4 地址。本地覆盖 URL 校验、版本顺序、立即换源、重复播放、超过 60 秒不截停、逐级回退、暂停恢复及多视频互斥。全程未抓取网站图片，Alook 真机待更新后确认。
+
 ## [4.0.31-dev.27] - 2026-12-17
 
 - **GetAV 封面接入 MissAV 60 秒长预览**：仅在非详情页的原短预览触发 `play` 后，按卡片番号查询 Manko / MissAV 数据；搜索结果必须精确匹配番号，最多检查前两条同番号记录，只接受 `surrit.com` 的 HTTPS M3U8。外部流最多播放 60 秒，暂停后再次主动播放可从 0 重播；设置面板新增独立开关，默认开启。

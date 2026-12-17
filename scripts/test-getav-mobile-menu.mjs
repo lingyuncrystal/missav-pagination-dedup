@@ -23,8 +23,10 @@ const css = between(
 );
 
 assert(css.includes('@media (max-width: 767px)'), '紧凑菜单仅在手机窄屏生效');
+assert(css.includes('[role="dialog"].fixed.inset-y-0.start-0'),
+    '命中当前无 data-state 的 start-0 左侧 Dialog');
 assert(css.includes('[role="dialog"].fixed.inset-y-0.left-0[data-state="open"]'),
-    '选择器限定已展开的左侧 Dialog');
+    '保留旧版已展开左侧 Dialog 兼容');
 assert(css.includes('[data-vaul-drawer-direction="left"][data-state="open"]'),
     '兼容 Vaul 左侧抽屉');
 assert(css.includes(':has(> a[href]:nth-child(4))'),
