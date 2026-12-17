@@ -80,7 +80,9 @@ assert(parseGetavZhStarName('<h1>Yua Mikami女优</h1>') === '', '非汉字结�
 
 /* ---------------- 反查流程：日文原名精确定位 + 罗马音兜底 ---------------- */
 
-const fetchSnippet = extractFunction('    async function fetchFollowedName(slug)', '    const followedNameInFlight = new Map();');
+// 测试通过 new Function 注入 lookupJavdbName 形参，去掉默认值避免引用脚本内的真实函数
+const fetchSnippet = extractFunction('    async function fetchFollowedName(slug, lookupJavdbName = lookupJavdbNameFromMapping)', '    const followedNameInFlight = new Map();')
+    .replace('slug, lookupJavdbName = lookupJavdbNameFromMapping', 'slug');
 function makeFetch(log) {
     const get = async (url) => {
         if (url.includes('123av.com/ja/actresses/')) return { status: 200, text: '<h1 class="ahero__name">凪ﾋｶﾙ</h1>' };
@@ -89,10 +91,10 @@ function makeFetch(log) {
         return { status: 404, text: '' };
     };
     return new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
-        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage',
+        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName',
         `${fetchSnippet}; return fetchFollowedName;`)(
         get, log, parse123avJaName, jaNameVariants, parseGetavJaStarId, parseGetavZhStarName,
-        async () => '兜底罗马音名', encodeURIComponent, get);
+        async () => '兜底罗马音名', encodeURIComponent, get, async () => null);
 }
 assert(await makeFetch(() => {})('nagi-hikaru') === '凪光',
     '日文名经 GetAV 日文搜索精确定位后取回中文名');
@@ -108,28 +110,28 @@ const kaedeGet = async (url) => {
     return { status: 404, text: '' };
 };
 const fetchKaede = new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
-    'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage',
-    `${fetchSnippet}; return fetchFollowedName;`)(
+        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName',
+        `${fetchSnippet}; return fetchFollowedName;`)(
     kaedeGet, () => {}, parse123avJaName, jaNameVariants, parseGetavJaStarId, parseGetavZhStarName,
-    async () => null, encodeURIComponent, kaedeGet);
+    async () => null, encodeURIComponent, kaedeGet, async () => null);
 assert(await fetchKaede('kaede-fua') === '枫富爱' && kaedeRequests > 0,
     'Kaede Fua 也走通用日文原名精确链，不依赖个别本地别名');
 
 const failedFetch = new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
-    'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage',
-    `${fetchSnippet}; return fetchFollowedName;`)(
+        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName',
+        `${fetchSnippet}; return fetchFollowedName;`)(
     async () => { throw new Error('GetAV 网络失败'); }, () => {}, parse123avJaName, jaNameVariants,
     parseGetavJaStarId, parseGetavZhStarName, async () => { throw new Error('罗马音兜底网络失败'); },
-    encodeURIComponent, async () => { throw new Error('123AV 网络失败'); });
+    encodeURIComponent, async () => { throw new Error('123AV 网络失败'); }, async () => null);
 let fetchThrew = false;
 try { await failedFetch('network-error'); } catch { fetchThrew = true; }
 assert(fetchThrew, '所有来源都发生网络异常时抛出错误，不能伪装成确定未命中');
 const definiteMissFetch = new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
-    'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage',
-    `${fetchSnippet}; return fetchFollowedName;`)(
+        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName',
+        `${fetchSnippet}; return fetchFollowedName;`)(
     async () => ({ status: 404, text: '' }), () => {}, parse123avJaName, jaNameVariants,
     parseGetavJaStarId, parseGetavZhStarName, async () => null,
-    encodeURIComponent, async () => ({ status: 404, text: '' }));
+    encodeURIComponent, async () => ({ status: 404, text: '' }), async () => null);
 assert(await definiteMissFetch('not-found') === null, '明确的 404 与正常无匹配仍返回未命中');
 
 /* ---------------- 列表替换：缓存命中、原文保留、负缓存 ---------------- */
@@ -520,4 +522,71 @@ const result = await mapWithLimit([1, 2, 3, 4, 5, 6, 7], 3, async (n) => {
 assert(JSON.stringify(result) === JSON.stringify([2, 4, 6, 8, 10, 12, 14]) && peak === 3,
     '有限并发池最多同时 3 个任务且保持结果顺序');
 
-console.log('123AV 我的女演员、目录、页脚、演员专页译名与原字号保留单测全部通过');
+/* ---------------- JavDB 映射表：jp 优先、规范化、别名冲突、缓存降级 ---------------- */
+
+const javdbSnippet = extractFunction('    const JAVDB_MAPPING_URL =', '    async function fetchFollowedName(slug,');
+const sampleXml = '<?xml version="1.0" encoding="UTF-8"?>' +
+    '<actor-mapping><actor>' +
+    '<a zh_cn="本庄铃" zh_tw="本庄鈴" jp="本庄鈴" keyword="本庄铃,本庄鈴,Honjo Suzu,Bell Honrin" />' +
+    '<a zh_cn="枫富爱" zh_tw="楓富愛" jp="楓ふうあ" keyword="Kaede Fua,楓富愛" />' +
+    '<a zh_cn="甲" jp="别名冲突甲" keyword="共用别名" />' +
+    '<a zh_cn="乙" jp="别名冲突乙" keyword="共用别名" />' +
+    '</actor></actor-mapping>';
+const javdbApi = new Function('hasGM', 'GM_getValue', 'GM_setValue', 'localStorage', 'httpGet', 'log', 'jaNameVariants',
+    `${javdbSnippet}; return { parseJavdbMapping, lookupJavdbNameFromMapping, loadJavdbIndex, javdbKey,
+        getIndexPromise: () => javdbIndexPromise, reset: () => { javdbIndexPromise = null; } };`);
+
+function makeJavdbStore(fetchImpl) {
+    const store = {};
+    const ls = { getItem: (k) => store[k] || null, setItem: (k, v) => { store[k] = v; } };
+    const api = javdbApi(false, null, null, ls, fetchImpl, () => {}, jaNameVariants);
+    return { api, store };
+}
+
+const { api: parsed } = makeJavdbStore(async () => ({ status: 200, text: sampleXml }));
+const idx = parsed.parseJavdbMapping(sampleXml);
+assert(idx.jp['本庄鈴'] === '本庄铃' && idx.jp['楓ふうあ'] === '枫富爱',
+    '按 jp 日文原名字段建成主索引，取 zh_cn 简体译名');
+assert(idx.alias['honjosuzu'] === '本庄铃' && idx.alias['bellhonrin'] === '本庄铃',
+    'keyword 罗马音别名规范化为小写去空格后入补充索引');
+assert(!('共用别名' in idx.alias),
+    '跨多条记录共用的别名被弃用，不产生歧义');
+assert(idx.jp['别名冲突甲'] === '甲' && idx.jp['别名冲突乙'] === '乙',
+    'jp 字段仍各自独立成键，不受别名冲突影响');
+assert(parsed.javdbKey('楓ﾌｳｱ') === '楓ふうあ' && parsed.javdbKey(' Honjo Suzu ') === 'honjosuzu',
+    '半角片假名转平假名、去首尾与内部空白统一 key');
+
+// jp 命中优先：即使 keyword 有罗马音，也以日文原名走主索引
+const hit = makeJavdbStore(async () => ({ status: 200, text: sampleXml }));
+assert(await hit.api.lookupJavdbNameFromMapping('本庄鈴') === '本庄铃',
+    'jp 日文原名精确命中返回简体中文名');
+assert(await hit.api.lookupJavdbNameFromMapping('楓ﾌｳｱ') === '枫富爱',
+    '半角片假名日文名也能命中 jp 索引');
+assert(await hit.api.lookupJavdbNameFromMapping('共用别名') === null,
+    '冲突别名不会返回任何译名');
+
+// 缓存：首次写入 localStorage，第二次即使网络失败也读缓存
+const cacheFlow = makeJavdbStore(async () => ({ status: 200, text: sampleXml }));
+assert(await cacheFlow.api.loadJavdbIndex() !== null, '首次加载映射表成功');
+assert(!!cacheFlow.store['mve-javdbindex'], '索引已写入 localStorage 缓存');
+cacheFlow.api.reset();
+const offline = javdbApi(false, null, null,
+    { getItem: (k) => cacheFlow.store[k] || null, setItem: () => {} },
+    async () => { throw new Error('网络失败'); }, () => {}, jaNameVariants);
+assert((await offline.loadJavdbIndex()).jp['本庄鈴'] === '本庄铃',
+    '网络失败时从缓存兜底，不影响后续 GetAV 链');
+
+// fetchFollowedName 中 jp 命中即返回，不再请求 GetAV /ja/search
+let getavCalled = false;
+const javdbFirstFetch = new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
+    'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName',
+    `${fetchSnippet}; return fetchFollowedName;`)(
+    async (url) => { if (url.includes('getav.net')) getavCalled = true; return { status: 404, text: '' }; },
+    () => {}, parse123avJaName, jaNameVariants, parseGetavJaStarId, parseGetavZhStarName,
+    async () => null, encodeURIComponent,
+    async () => ({ status: 200, text: '<h1 class="ahero__name">本庄鈴</h1>' }),
+    async (ja) => ja === '本庄鈴' ? '本庄铃' : null);
+assert(await javdbFirstFetch('honjo-bell') === '本庄铃' && !getavCalled,
+    'JavDB jp 命中后直接返回，跳过 GetAV 反查链路');
+
+console.log('123AV 我的女演员、目录、页脚、演员专页译名、原字号保留与 JavDB 映射表单测全部通过');
