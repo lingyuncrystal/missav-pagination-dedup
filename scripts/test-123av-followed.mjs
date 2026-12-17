@@ -535,6 +535,8 @@ const sampleXml = '<?xml version="1.0" encoding="UTF-8"?>' +
     '<a zh_cn="枫富爱" zh_tw="楓富愛" jp="楓ふうあ" keyword="Kaede Fua,楓富愛" />' +
     '<a zh_cn="甲" jp="别名冲突甲" keyword="共用别名" />' +
     '<a zh_cn="乙" jp="别名冲突乙" keyword="共用别名" />' +
+    // 上游脏数据：jp 是日文名，但 zh_cn 误填罗马音（真实案例 桃瀬ゆり→Yuri Momose）
+    '<a zh_cn="Yuri Momose" jp="桃瀬ゆり" keyword="Yuri Momose,Momose Yuri" />' +
     '</actor></actor-mapping>';
 const javdbApi = new Function('hasGM', 'GM_getValue', 'GM_setValue', 'localStorage', 'httpGet', 'log', 'jaNameVariants',
     `${javdbSnippet}; return { parseJavdbMapping, lookupJavdbNameFromMapping, loadJavdbIndex, javdbKey,
@@ -568,6 +570,22 @@ assert(await hit.api.lookupJavdbNameFromMapping('楓ﾌｳｱ') === '枫富爱',
     '半角片假名日文名也能命中 jp 索引');
 assert(await hit.api.lookupJavdbNameFromMapping('共用别名') === null,
     '冲突别名不会返回任何译名');
+assert(!('桃瀬ゆり' in idx.jp) && !('yurimomose' in idx.alias) && !('momoseyuri' in idx.alias),
+    'jp 是日文名但 zh_cn 为罗马音的脏数据不进索引（jp 与 alias 都不入）');
+assert(await hit.api.lookupJavdbNameFromMapping('桃瀬ﾕﾘ') === null,
+    '罗马音脏值即使 jp 命中也不返回，让链路落到 GetAV 精确链');
+
+// 旧缓存残留脏值：lookup 返回前二次校验，仍拦截罗马音（双保险，无需用户清缓存）
+const dirtyIndex = JSON.stringify({ jp: { '桃瀬ゆり': 'Yuri Momose', '本庄鈴': '本庄铃' },
+    alias: { momoseyuri: 'Yuri Momose' }, at: Date.now() });
+const dirtyStore = { 'mve-javdbindex': dirtyIndex };
+const dirtyApi = javdbApi(false, null, null,
+    { getItem: (k) => dirtyStore[k] || null, setItem: () => {} },
+    async () => { throw new Error('不应重新拉取'); }, () => {}, jaNameVariants);
+assert(await dirtyApi.lookupJavdbNameFromMapping('桃瀬ゆり') === null,
+    '旧缓存里的罗马音脏值被返回前校验拦截');
+assert(await dirtyApi.lookupJavdbNameFromMapping('本庄鈴') === '本庄铃',
+    '旧缓存里的正常中文译名仍可用');
 
 // 缓存：首次写入 localStorage，第二次即使网络失败也读缓存
 const cacheFlow = makeJavdbStore(async () => ({ status: 200, text: sampleXml }));
@@ -592,6 +610,23 @@ const javdbFirstFetch = new Function('httpGet', 'log', 'parse123avJaName', 'jaNa
     async (ja) => ja === '本庄鈴' ? '本庄铃' : null, {});
 assert(await javdbFirstFetch('honjo-bell') === '本庄铃' && !getavCalled,
     'JavDB jp 命中后直接返回，跳过 GetAV 反查链路');
+
+// 端到端：旧缓存残留罗马音脏值时，真实 lookup 返回 null 不截胡，链路继续走 GetAV 精确链拿到正确中文名
+const jaStarHtml = '<a href="/ja/stars/102">桃瀬ゆり</a>';
+const zhStarHtml = '<h1 class="title">桃濑友里女优</h1>';
+const chainFetch = new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
+    'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName', 'NAME_OVERRIDES',
+    `${fetchSnippet}; return fetchFollowedName;`)(
+    async (url) => {
+        if (url.includes('/ja/search')) return { status: 200, text: jaStarHtml };
+        if (url.includes('/zh/stars/102')) return { status: 200, text: zhStarHtml };
+        return { status: 404, text: '' };
+    }, () => {}, parse123avJaName, jaNameVariants, parseGetavJaStarId, parseGetavZhStarName,
+    async () => null, encodeURIComponent,
+    async () => ({ status: 200, text: '<h1 class="ahero__name">桃瀬ﾕﾘ</h1>' }),
+    dirtyApi.lookupJavdbNameFromMapping, {}); // 真实 lookup，带罗马音脏缓存 → 返回 null
+assert(await chainFetch('yuri-momose') === '桃濑友里',
+    'JavDB 罗马音脏值被过滤后不截胡，链路继续走 GetAV 精确链拿到正确中文名「桃濑友里」');
 
 /* ---------------- 人工译名兜底 + 译名缓存可清除 ---------------- */
 // nao-suzu-mitake 日文页只有 Nao(美竹ｽｽﾞ)、JavDB/GetAV 均未收录，须按 slug 兜底为美竹铃，

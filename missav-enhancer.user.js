@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.3.1
+// @version      4.3.2
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，隐藏视频封面右上角收藏加号，其他译文保留页面原字号；演员跨页翻译独立执行、缓存立即写回，相同请求自动去重。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -540,6 +540,146 @@
     }
 
     /* ================================================================
+     * 模块四-c 123av-preview-no-autoplay：列表卡片预览自动播放拦截
+     * 123AV 卡片预览由 Alpine 组件 preview() 管理：
+     * - hover 端 mouseenter 延迟 150ms → start() → video.style.display='block' + play()
+     * - touch 端 touchstart 直接 start()（列表滑动也会误触发）
+     * 站点只有 pause() 才会把 video 隐藏；只 pause 不隐藏会留下原生播放按钮。
+     * 本模块：
+     * - 无用户手势的 play：调用 Alpine 组件 stop() 隐藏视频并还原封面
+     * - 桌面 pointerdown / 键盘：短时窗白名单，保留手动预览
+     * - 触摸：拦截 touchstart 避免滑动误触发，仅 touchend 判定为轻点时手动 start()
+     * 只动预览视频（isPreviewVideo），不碰详情页主播放器；捕获阶段监听，
+     * 对动态插入的 video 同样生效。document-start 安装，早于站点播放器。
+     * ================================================================ */
+    function is123avVideoDetailPage() {
+        return SITE === '123av' && /\/v\/[^/]+/i.test(location.pathname);
+    }
+
+    const previewManualVideos = new WeakSet();
+    let previewManualTarget = null;
+    let previewManualAt = 0;
+    let previewManualFrame = null;
+    let previewTouch = null;
+    let previewGuardInstalled = false;
+
+    function findPreviewFrame(el) {
+        let node = el;
+        while (node && node !== document.documentElement) {
+            const stack = node._x_dataStack;
+            if (Array.isArray(stack)) {
+                for (const frame of stack) {
+                    if (frame && typeof frame.start === 'function' &&
+                        typeof frame.stop === 'function' && 'active' in frame) return frame;
+                }
+            }
+            node = node.parentElement;
+        }
+        return null;
+    }
+
+    function notePreviewManual(event) {
+        if (!config.noPreviewAutoplay || SITE !== '123av' || is123avVideoDetailPage()) return;
+        if (event.isTrusted === false) return;
+        // 记录用户手势命中的卡片容器；后续该卡片内的预览播放视为手动触发
+        const t = event.target;
+        previewManualTarget = (t && typeof t.closest === 'function')
+            ? (t.closest('.card, .card__poster, [x-data]') || t) : null;
+        previewManualAt = Date.now();
+    }
+
+    function notePreviewTouchStart(event) {
+        if (!config.noPreviewAutoplay || SITE !== '123av' || is123avVideoDetailPage()) return;
+        if (event.isTrusted === false) return;
+        const t = event.target;
+        if (!t || typeof t.closest !== 'function') return;
+        // 收藏按钮等控件不按预览处理，避免影响站点交互
+        if (t.closest('button, input, select, textarea')) return;
+        const frame = findPreviewFrame(t);
+        if (!frame) return;
+        const touch = event.touches && event.touches[0];
+        previewTouch = {
+            frame,
+            target: t.closest('.card, .card__poster, [x-data]') || t,
+            x: touch ? touch.clientX || 0 : 0,
+            y: touch ? touch.clientY || 0 : 0,
+            at: Date.now(),
+            id: touch ? touch.identifier : null,
+        };
+        // 截断站点 touchstart → preview.start()，避免滑动列表时自动预览；
+        // 不调用 preventDefault，保留卡片点击跳转。
+        if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+    }
+
+    function notePreviewTouchEnd(event) {
+        if (!previewTouch) return;
+        const pending = previewTouch;
+        previewTouch = null;
+        if (!config.noPreviewAutoplay || SITE !== '123av' || is123avVideoDetailPage()) return;
+        const touch = event.changedTouches && event.changedTouches[0];
+        if (!touch) return;
+        if (pending.id !== null && touch.identifier !== pending.id) return;
+        const moved = Math.hypot((touch.clientX || 0) - pending.x, (touch.clientY || 0) - pending.y);
+        if (moved > 12 || Date.now() - pending.at > 700) return;
+        // 只有短距离、短时间的轻点才算手动预览；滑动/长按不触发
+        if (previewManualFrame && previewManualFrame !== pending.frame) {
+            try { previewManualFrame.stop(); } catch (e) {}
+        }
+        previewManualFrame = pending.frame;
+        previewManualTarget = pending.target;
+        previewManualAt = Date.now();
+        try { pending.frame.start(); } catch (e) {}
+    }
+
+    function notePreviewTouchCancel() {
+        previewTouch = null;
+    }
+
+    function guardPreviewAutoplay(video, event) {
+        if (!config.noPreviewAutoplay || SITE !== '123av' || is123avVideoDetailPage()) return;
+        if (!video || video.tagName !== 'VIDEO' || !isPreviewVideo(video)) return;
+        // 近期用户手势命中同一卡片（或其祖先）→ 手动触发，加入白名单放行
+        if (previewManualTarget && Date.now() - previewManualAt < 2000 &&
+            (previewManualTarget === video || previewManualTarget.contains?.(video) || video.contains?.(previewManualTarget))) {
+            previewManualVideos.add(video);
+        }
+        if (previewManualVideos.has(video)) return;
+        // 无手势的自动播放：暂停 + 隐藏视频（否则原生播放按钮会留在封面上）
+        video.autoplay = false;
+        if (typeof video.removeAttribute === 'function') {
+            video.removeAttribute('autoplay');
+            video.removeAttribute('controls');
+        }
+        if ('controls' in video) video.controls = false;
+        if (!video.paused && typeof video.pause === 'function') video.pause();
+        if (event) {
+            if (typeof event.preventDefault === 'function') event.preventDefault();
+            if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+        }
+        const frame = findPreviewFrame(video);
+        if (frame && typeof frame.stop === 'function') {
+            try {
+                frame.active = false;
+                frame.stop();
+            } catch (e) {}
+        }
+        // 兜底：某些版本 Alpine 未挂数据栈时也要把预览层藏回封面
+        if (video.style) video.style.display = 'none';
+    }
+
+    function init123avPreviewGuard() {
+        if (previewGuardInstalled) return;
+        previewGuardInstalled = true;
+        document.addEventListener('pointerdown', notePreviewManual, true);
+        document.addEventListener('keydown', notePreviewManual, true);
+        document.addEventListener('touchstart', notePreviewTouchStart, true);
+        document.addEventListener('touchend', notePreviewTouchEnd, true);
+        document.addEventListener('touchcancel', notePreviewTouchCancel, true);
+        document.addEventListener('play', (event) => guardPreviewAutoplay(event.target, event), true);
+        document.addEventListener('playing', (event) => guardPreviewAutoplay(event.target, event), true);
+    }
+
+    /* ================================================================
      * 模块五 titles：标题修正（中文标题链：缓存 → GetAV → Manko → 大模型）
      * 大模型服务商预设见 PROVIDERS：选中即自动填好地址与默认模型，
      * 用户只需粘贴 Key；「自定义」保留手填入口（OpenAI 兼容接口）。
@@ -572,6 +712,7 @@
         gridEnabled: true, // 片单网格化总开关（保存后刷新页面生效）
         previewExclusive: true, // 预览独占：新预览播放时自动暂停上一个（保存后刷新页面生效）
         getavNoAutoplay: true, // GetAV 视频详情：禁止自动播放，用户主动播放后不再拦截
+        noPreviewAutoplay: true, // 123AV 列表：禁止预览视频自动播放，用户主动点按仍可预览
     };
 
     const hasGM = typeof GM_setValue === 'function' && typeof GM_getValue === 'function';
@@ -2087,6 +2228,7 @@
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-grid" type="checkbox"> 启用片单网格化（刷新生效）</label>' +
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-preview" type="checkbox"> 预览独占：同时只播放一个预览视频（刷新生效）</label>' +
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-getav-no-autoplay" type="checkbox"> 禁止视频详情自动播放（手动点击仍可播放）</label>' +
+            '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-no-preview-autoplay" type="checkbox"> 禁止列表预览自动播放（123AV，手动点按仍可预览）</label>' +
             '</div>' +
             '</details>' +
             '<details style="border-top:1px solid #2e3440">' +
@@ -2137,6 +2279,10 @@
             const verify = panel.querySelector('#mve-getav-verify');
             if (verify) verify.style.display = 'none';
         }
+        if (SITE !== '123av') {
+            const label = panel.querySelector('#mve-no-preview-autoplay').closest('label');
+            if (label) label.style.display = 'none';
+        }
 
         // 切换服务商：更新 Key 申请提示；选「自定义」才展开地址/模型手填区
         panel.querySelector('#mve-provider').addEventListener('change', updateProviderUI);
@@ -2162,6 +2308,7 @@
                 gridEnabled: panel.querySelector('#mve-grid').checked,
                 previewExclusive: panel.querySelector('#mve-preview').checked,
                 getavNoAutoplay: panel.querySelector('#mve-getav-no-autoplay').checked,
+                noPreviewAutoplay: panel.querySelector('#mve-no-preview-autoplay').checked,
                 showButton: panel.querySelector('#mve-showbtn').checked,
             };
             btn.style.display = config.showButton ? '' : 'none';
@@ -2544,6 +2691,7 @@
             panel.querySelector('#mve-grid').checked = config.gridEnabled;
             panel.querySelector('#mve-preview').checked = config.previewExclusive;
             panel.querySelector('#mve-getav-no-autoplay').checked = config.getavNoAutoplay;
+            panel.querySelector('#mve-no-preview-autoplay').checked = config.noPreviewAutoplay;
             panel.querySelector('#mve-showbtn').checked = config.showButton;
             if (lastError) msg('上次出错：' + lastError);
             else msg(!config.apiKey ? '未填 API Key：只用 GetAV / Jable 免费中文源，未收录的保持原标题' : '');
@@ -4748,6 +4896,13 @@
             .replace(/\s+/g, '').toLowerCase();
     }
 
+    /** zh_cn 必须是简体中文名（含汉字）。上游映射表偶有脏数据把罗马音填进 zh_cn，
+     *  如 <a zh_cn="Yuri Momose" jp="桃瀬ゆり" .../>；若照单全收，jp 命中后会直接
+     *  返回罗马音并截胡本可拿到正确中文名的 GetAV 精确链。这类值直接丢弃。 */
+    function isChineseName(zh) {
+        return /[\u3400-\u9fff]/.test(String(zh || ''));
+    }
+
     /** 从 actor-mapping.xml 建 { jp, alias } 两表；jp 为主，alias 仅作人工别名补充。
      *  映射表由 CI 固定为单行自闭合 <a ... />，用正则解析不依赖 XML DOM，便于测试。 */
     function parseJavdbMapping(xml) {
@@ -4766,6 +4921,8 @@
             const zh = get('zh_cn');
             const ja = get('jp');
             if (!zh || !ja) continue;
+            // zh_cn 必须是中文名；罗马音等脏值不入索引，避免命中后截胡 GetAV 精确链
+            if (!isChineseName(zh)) continue;
             // jp 字段全表唯一，直接写；分词别名可能被多条记录共用，冲突时弃用避免歧义
             const jpKey = javdbKey(ja);
             if (jpKey) jp[jpKey] = zh;
@@ -4816,13 +4973,14 @@
         return javdbIndexPromise;
     }
 
-    /** 按 jp 日文原名精确匹配优先；未命中再用人工别名 keyword 精确匹配 */
+    /** 按 jp 日文原名精确匹配优先；未命中再用人工别名 keyword 精确匹配。
+     *  返回前校验是中文名——旧缓存里可能残留上游罗马音脏值，同样要拦截。 */
     async function lookupJavdbNameFromMapping(ja) {
         if (!ja) return null;
         const idx = await loadJavdbIndex();
         const keys = [...new Set([ja, ...jaNameVariants(ja)])].map(javdbKey).filter(Boolean);
-        for (const k of keys) if (idx.jp[k]) return idx.jp[k];
-        for (const k of keys) if (idx.alias[k]) return idx.alias[k];
+        for (const k of keys) if (idx.jp[k] && isChineseName(idx.jp[k])) return idx.jp[k];
+        for (const k of keys) if (idx.alias[k] && isChineseName(idx.alias[k])) return idx.alias[k];
         return null;
     }
 
@@ -5511,6 +5669,7 @@
 
     // 此入口不依赖 body，也不写 DOM；必须在播放器开始加载前安装。
     if (SITE === 'getav') safe('getav-no-autoplay', initGetavNoAutoplay);
+    if (SITE === '123av') safe('123av-preview-guard', init123avPreviewGuard);
 
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', init);
