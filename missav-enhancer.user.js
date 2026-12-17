@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.3.0
+// @version      4.3.1
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，隐藏视频封面右上角收藏加号，其他译文保留页面原字号；演员跨页翻译独立执行、缓存立即写回，相同请求自动去重。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -2111,6 +2111,12 @@
             '<button id="mve-diag" style="flex:1;' + ghostBtn + '">诊断</button>' +
             '</div>' +
             '<button id="mve-getav-verify" style="width:100%;margin-top:8px;' + ghostBtn + '">打开 GetAV 验证页</button>' +
+            '<div style="display:flex;gap:8px;margin-top:8px">' +
+            '<input id="mve-actor-slug" placeholder="演员 slug 如 honjo-bell（留空=当前页）" style="flex:1;min-width:0;padding:6px 8px;border-radius:6px;border:1px solid #3a4256;background:#1a1f2b;color:#d7dfef;font-size:12px">' +
+            '<button id="mve-actor-check" style="' + ghostBtn + '">演员译名自检</button>' +
+            '</div>' +
+            '<div style="margin-top:4px;font-size:11px;color:#8b93a5">自检会真实请求 123AV 日文页与 GetAV，逐项显示 HTTP 状态，判断 Alook 上 GetAV 跨站查询是否走通</div>' +
+            '<pre id="mve-actor-diag-out" style="display:none;margin-top:6px;padding:8px;border-radius:6px;background:#12151d;color:#9db8dd;font-size:11px;white-space:pre-wrap;word-break:break-all;max-height:320px;overflow:auto"></pre>' +
             '<pre id="mve-diag-out" style="display:none;margin-top:6px;padding:8px;border-radius:6px;background:#12151d;color:#9db8dd;font-size:11px;white-space:pre-wrap;word-break:break-all;max-height:180px;overflow:auto"></pre>' +
             '</div>' +
             '</details>' +
@@ -2169,7 +2175,10 @@
         panel.querySelector('#mve-clear').addEventListener('click', () => {
             cache = {};
             saveCache(cache);
-            msg('缓存已清空');
+            // 演员译名缓存也一并清除：此前只清标题缓存，错译会被永久锁定无法重翻。
+            nameCache = {};
+            saveNameCache();
+            msg('缓存已清空（含演员译名），请刷新页面重新翻译');
         });
         panel.querySelector('#mve-export').addEventListener('click', exportBackup);
         const importFile = panel.querySelector('#mve-import-file');
@@ -2179,6 +2188,7 @@
             importFile.value = ''; // 允许重复导入同一个文件
         });
         panel.querySelector('#mve-diag').addEventListener('click', runDiagnostics);
+        panel.querySelector('#mve-actor-check').addEventListener('click', runActorNameDiagnostics);
         panel.querySelector('#mve-getav-verify').addEventListener('click', openGetavVerifyPage);
         // 「重查未收录」：清掉 GetAV/Jable/Manko 的负缓存标记并立即重跑标题链。
         // 适用场景：明知某站刚收录了新片（负缓存 24h 内），不想等自动过期
@@ -2299,6 +2309,156 @@
             add('Jable 层状态', jableBlocked ? '本会话已停用（' + jableBlockReason + '）' : '正常');
         }
         add('提示', '以上结果可截图发给作者排查');
+    }
+
+    /* ---------------- 123AV 演员译名 GetAV 链路自检（Alook 等环境排障） ----------------
+     * 逐项真实请求并展示 HTTP 状态 / 耗时 / 解析结果，判断 GetAV 跨站查询是否走通。
+     * 只调用纯查询函数，不读写 nameCache，不污染用户已有译名缓存。 */
+    async function runActorNameDiagnostics() {
+        const out = panel.querySelector('#mve-actor-diag-out');
+        if (!out) return;
+        out.style.display = 'block';
+        const lines = [];
+        const add = (s) => { lines.push(s); out.textContent = lines.join('\n'); };
+        const timed = async (fn) => {
+            const t0 = Date.now();
+            try { return { ok: true, v: await fn(), ms: Date.now() - t0 }; }
+            catch (e) { return { ok: false, err: e, ms: Date.now() - t0 }; }
+        };
+        const fmt = (r) => r.ok
+            ? ('HTTP ' + (r.v && r.v.status) + ' · ' + r.ms + 'ms')
+            : ('✗ ' + ((r.err && r.err.message) || r.err || '失败') + ' · ' + r.ms + 'ms');
+        const errText = (e) => (e && e.message) || String(e || '');
+
+        // 目标 slug：输入框优先；留空则从当前页自动探测（演员专页 / 详情 chip）。
+        // 123AV 的 slug 是连字符格式（honjo-bell），但手输显示名常带空格（Honjo Bell）
+        // 或下划线；直接拼进 URL 会变成 /honjo%20bell → 404，导致自检误判为「整条链不通」。
+        // 统一规范化：小写、空白/下划线转连字符，兼容手输显示名。
+        const normalizeSlug = (s) => String(s || '').trim().toLowerCase()
+            .replace(/[\s_]+/g, '-').replace(/^-+|-+$/g, '');
+        const rawInput = (panel.querySelector('#mve-actor-slug').value || '').trim();
+        let slug = normalizeSlug(rawInput);
+        if (!slug) {
+            try {
+                if (document.querySelector('h1.ahero__name')) {
+                    slug = normalizeSlug(location.pathname.split('/').filter(Boolean).pop());
+                }
+            } catch (e) { /* ignore */ }
+        }
+        if (!slug) {
+            try {
+                const chip = document.querySelector('.watch__info-row dd.chips a.chip[href]');
+                const href = chip ? (chip.getAttribute('href') || '') : '';
+                if (chip && /\/(?:actresses?|actors?|stars?)\//i.test(href)) {
+                    slug = normalizeSlug(href.split('/').filter(Boolean).pop());
+                }
+            } catch (e) { /* ignore */ }
+        }
+        if (!slug) slug = 'nao-suzu-mitake'; // 默认样本：格式特殊、免费源未收录
+
+        const ver = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '?';
+        add('=== 123AV 演员译名 GetAV 链路自检 ===');
+        add('脚本版本：' + ver + '（站点：' + SITE + '）');
+        add('目标演员 slug：' + slug);
+        if (rawInput && normalizeSlug(rawInput) !== rawInput.toLowerCase()) {
+            add('  提示：已把输入的「' + rawInput + '」规范化为连字符 slug（123AV 用 honjo-bell 这类格式）');
+        }
+        add('GM_xmlhttpRequest：' + (typeof GM_xmlhttpRequest === 'function' ? '✓ 存在' : '✗ 不存在 → GetAV 跨站查询无法工作'));
+        add('');
+
+        // [1] 123AV 日文页（真实链路 URL），取日文原名
+        const jaUrl = 'https://123av.com/ja/actresses/' + encodeURIComponent(slug);
+        let ja = '';
+        add('[1] 123AV 日文页（真实链路，硬编码 123av.com）');
+        const jaReal = await timed(() => httpGet123avPage(jaUrl));
+        add('    ' + fmt(jaReal));
+        if (jaReal.ok && jaReal.v.status >= 200 && jaReal.v.status < 300) {
+            ja = parse123avJaName(jaReal.v.text);
+            add('    日文原名：' + (ja || '(解析不到 h1.ahero__name)'));
+        }
+        if (typeof GM_xmlhttpRequest === 'function') {
+            const jaGm = await timed(() => httpGet(jaUrl));
+            add('    GM 通道单测：' + fmt(jaGm) +
+                (jaGm.ok ? '，日文名 ' + (parse123avJaName(jaGm.v.text) || '(解析不到)') : ''));
+        }
+        add('');
+
+        // [2] JavDB 映射表按日文名命中（免费优先源，不需 GetAV）
+        add('[2] JavDB 映射表（jp 精确匹配）');
+        if (ja) {
+            const jr = await timed(() => lookupJavdbNameFromMapping(ja));
+            add('    ' + (jr.ok ? (jr.v ? '命中：' + jr.v : '未命中（走 GetAV 链）') + ' · ' + jr.ms + 'ms'
+                              : '✗ ' + errText(jr.err) + ' · ' + jr.ms + 'ms'));
+        } else {
+            add('    (无日文原名，跳过)');
+        }
+        add('');
+
+        const getavResults = [];
+
+        // [3] GetAV 日文搜索 /ja/search → star id
+        add('[3] GetAV 日文搜索 /ja/search → star id');
+        if (ja) {
+            const variants = jaNameVariants(ja);
+            for (const v of variants) {
+                const url = 'https://getav.net/ja/search?q=' + encodeURIComponent(v);
+                const r = await timed(() => httpGet(url));
+                let id = '';
+                if (r.ok && r.v.status >= 200 && r.v.status < 300) id = parseGetavJaStarId(r.v.text, variants);
+                getavResults.push({ url: url, r: r });
+                add('    ' + v + '：' + fmt(r) + (r.ok && r.v.status >= 200 && r.v.status < 300
+                    ? '，star id ' + (id || '(未命中)') : ''));
+                if (id) {
+                    const zurl = 'https://getav.net/zh/stars/' + id;
+                    const zr = await timed(() => httpGet(zurl));
+                    getavResults.push({ url: zurl, r: zr });
+                    let zh = '';
+                    if (zr.ok && zr.v.status >= 200 && zr.v.status < 300) zh = parseGetavZhStarName(zr.v.text);
+                    add('[4] GetAV 中文演员页 /zh/stars/' + id + '：' + fmt(zr) + (zh ? '，中文名 ' + zh : ''));
+                    break;
+                }
+            }
+        } else {
+            add('    (无日文原名，跳过)');
+        }
+        add('');
+
+        // [5] GetAV 罗马音兜底 /zh/search
+        add('[5] GetAV 罗马音兜底 /zh/search');
+        const romaji = nameSearchTerm(slug);
+        const rurl = 'https://getav.net/zh/search?q=' + encodeURIComponent(romaji);
+        const rr = await timed(() => httpGet(rurl));
+        getavResults.push({ url: rurl, r: rr });
+        let romajiZh = '';
+        if (rr.ok && rr.v.status >= 200 && rr.v.status < 300) romajiZh = parseGetavName(rr.v.text);
+        add('    ' + romaji + '：' + fmt(rr) + (romajiZh ? '，中文名 ' + romajiZh : (rr.ok ? '，(未命中)' : '')));
+        add('');
+
+        // [6] 完整链最终结果（复刻用户实际看到的译名）
+        add('[6] 完整链 fetchFollowedName 最终译名');
+        const fr = await timed(() => fetchFollowedName(slug));
+        add('    ' + (fr.ok ? (fr.v || '(未收录，保持原名)') : '✗ 抛错：' + errText(fr.err)) + ' · ' + fr.ms + 'ms');
+        add('');
+
+        // 结论：404 表示请求已到达 GetAV 只是未收录，算"走通"；网络错误/超时/5xx 才算未走通
+        const reached = getavResults.filter((x) => x.r.ok && x.r.v && x.r.v.status >= 200 && x.r.v.status < 500);
+        const netFail = getavResults.filter((x) => !x.r.ok);
+        add('=== 结论 ===');
+        if (!getavResults.length) {
+            add('✗ 未发起任何 GetAV 请求');
+        } else if (reached.length) {
+            add('✓ GetAV 跨站查询走通：' + reached.length + '/' + getavResults.length +
+                ' 个请求到达 GetAV（含 404 未收录）。若译名仍不对，属解析/收录问题，不是跨站通道问题。');
+        } else if (netFail.length === getavResults.length) {
+            add('✗ GetAV 跨站查询未走通：所有请求都在网络层失败（GM_xmlhttpRequest 无法连通 getav.net）。');
+            add('  Alook 常见原因：脚本管理器未授予跨域权限 / @connect 未生效 / 网络被拦截。');
+            add('  可点「打开 GetAV 验证页」对比顶层页面能否访问。');
+        } else {
+            const statuses = getavResults.map((x) => (x.r.ok ? x.r.v.status : errText(x.r.err))).join(', ');
+            add('⚠ GetAV 有响应但异常：' + statuses + '（403/429 多为限流或拦截，请稍后重试）。');
+        }
+        add('');
+        add('以上结果可截图发给作者排查');
     }
 
     /* ---------------- 导出 / 导入（跨浏览器迁移，文件可存 iCloud 云盘） ---------------- */
@@ -4229,8 +4389,10 @@
      */
     const NAME_CACHE_KEY = 'nameCache';
     const NAME_MISS_TTL = 7 * 24 * 3600 * 1000;
-    // 演员改用日文原名精确匹配：旧版罗马音频次缓存可能错配，须重验一次。
-    const NAME_HIT_VERSION = 2;
+    // v3：修复「艺名(本名)」混合格式日文页译错（如 nao-suzu-mitake），旧版缓存须重验。
+    const NAME_HIT_VERSION = 3;
+    /** 少数日文页只有「艺名(本名)」混合串、免费源查不到时的人工确认译名，按 slug 精确兜底。 */
+    const NAME_OVERRIDES = { 'nao-suzu-mitake': '美竹铃' };
     // 旧版可能把网络异常误记为未命中；升级策略，让 dev.15 及更早失败记录自动重试。
     const NAME_MISS_VERSION = 6;
     let nameCache = {};
@@ -4473,7 +4635,14 @@
         if (!html) return '';
         const doc = new DOMParser().parseFromString(html, 'text/html');
         const h = doc.querySelector('h1.ahero__name') || doc.querySelector('h1');
-        return h ? (h.textContent || '').trim() : '';
+        const text = h ? (h.textContent || '').trim() : '';
+        if (!text) return '';
+        // 123AV 部分日文页 h1 为「艺名(本名)」混合串，如 Nao(美竹ｽｽﾞ)。
+        // 括号内才是可用于精确匹配的日文原名，括号外是拉丁艺名/别名；
+        // 仅当括号内确实含假名/汉字时才取，纯拉丁别名页保留原文。
+        const m = text.match(/[（(]\s*([^（）()]+?)\s*[）)]\s*$/);
+        if (m && m[1] && m[1] !== text && /[\u3040-\u30ff\uff61-\uff9f\u3400-\u9fff]/.test(m[1])) return m[1].trim();
+        return text;
     }
 
     /** GetAV 日文搜索结果里按原名精确匹配，返回演员 id */
@@ -4554,7 +4723,113 @@
         return mapped;
     }
 
-    async function fetchFollowedName(slug) {
+    /* ---------------- JavDB 演员映射表：jp 日文原名优先的免费译名源 ----------------
+     * 数据源 li-peifeng/Jav-Actors-Mapping（AVdb 维护，CI 保证 jp/zh_cn 全表唯一）
+     * 按 jp 日文原名字段精确匹配；keyword 是人工别名，作为同表内的补充精确匹配，
+     * 且不按出现次数猜测，避免旧版罗马音频次缓存把 Kaede Fua 错配成冬月枫。
+     * 索引精简后约 340KB，懒加载一次并缓存 7 天；任何失败静默降级到 GetAV 链。
+     */
+    const JAVDB_MAPPING_URL = 'https://cdn.jsdelivr.net/gh/li-peifeng/Jav-Actors-Mapping@main/actor-mapping.xml';
+    const JAVDB_INDEX_CACHE_KEY = 'javdbNameIndex';
+    const JAVDB_INDEX_TTL = 7 * 24 * 3600 * 1000;
+    let javdbIndexPromise = null;
+
+    /** 反转义 XML 属性；个别别名含 & 等字符 */
+    function decodeXmlAttr(s) {
+        return String(s || '')
+            .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+            .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'");
+    }
+
+    /** 统一 key：NFKC + 片假名转平假名 + 去空白 + 小写，抹平半角与假名写法差异 */
+    function javdbKey(name) {
+        return String(name || '').normalize('NFKC').trim()
+            .replace(/[\u30a1-\u30f6]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60))
+            .replace(/\s+/g, '').toLowerCase();
+    }
+
+    /** 从 actor-mapping.xml 建 { jp, alias } 两表；jp 为主，alias 仅作人工别名补充。
+     *  映射表由 CI 固定为单行自闭合 <a ... />，用正则解析不依赖 XML DOM，便于测试。 */
+    function parseJavdbMapping(xml) {
+        if (!xml) return null;
+        const jp = Object.create(null);
+        const alias = Object.create(null);
+        const conflict = Object.create(null);
+        const tagRe = /<a\s([^>]*?)\/>/g;
+        let m;
+        while ((m = tagRe.exec(xml))) {
+            const attrs = m[1];
+            const get = (k) => {
+                const a = attrs.match(new RegExp('\\b' + k + '="([^"]*)"'));
+                return a ? decodeXmlAttr(a[1]) : '';
+            };
+            const zh = get('zh_cn');
+            const ja = get('jp');
+            if (!zh || !ja) continue;
+            // jp 字段全表唯一，直接写；分词别名可能被多条记录共用，冲突时弃用避免歧义
+            const jpKey = javdbKey(ja);
+            if (jpKey) jp[jpKey] = zh;
+            get('keyword').split(',').forEach((k) => {
+                const key = javdbKey(k);
+                if (!key || conflict[key]) return;
+                if (!alias[key]) alias[key] = zh;
+                else if (alias[key] !== zh) { delete alias[key]; conflict[key] = 1; }
+            });
+        }
+        return Object.keys(jp).length ? { jp, alias, at: Date.now() } : null;
+    }
+
+    function readJavdbIndex() {
+        try {
+            const raw = hasGM ? GM_getValue(JAVDB_INDEX_CACHE_KEY, null) : localStorage.getItem('mve-javdbindex');
+            if (!raw) return null;
+            const data = JSON.parse(raw);
+            return data && data.jp && data.alias ? data : null;
+        } catch (e) { log('JavDB 索引读取失败', e); return null; }
+    }
+
+    function writeJavdbIndex(data) {
+        try {
+            const raw = JSON.stringify(data);
+            if (hasGM) GM_setValue(JAVDB_INDEX_CACHE_KEY, raw);
+            else localStorage.setItem('mve-javdbindex', raw);
+        } catch (e) { log('JavDB 索引缓存写入失败', e); }
+    }
+
+    /** 懒加载：并发只拉一次；成功写缓存，失败用旧缓存兜底，再失败返回空索引 */
+    function loadJavdbIndex() {
+        if (javdbIndexPromise) return javdbIndexPromise;
+        javdbIndexPromise = (async () => {
+            const cached = readJavdbIndex();
+            if (cached && Date.now() - cached.at < JAVDB_INDEX_TTL) return cached;
+            try {
+                const res = await httpGet(JAVDB_MAPPING_URL);
+                if (res.status < 200 || res.status >= 300) throw new Error('JavDB 映射表 HTTP ' + res.status);
+                const data = parseJavdbMapping(res.text);
+                if (data) writeJavdbIndex(data);
+                return data || cached || { jp: {}, alias: {}, at: 0 };
+            } catch (e) {
+                log('JavDB 映射表加载失败，用缓存或跳过 ' + e.message, e);
+                return cached || { jp: {}, alias: {}, at: 0 };
+            }
+        })();
+        return javdbIndexPromise;
+    }
+
+    /** 按 jp 日文原名精确匹配优先；未命中再用人工别名 keyword 精确匹配 */
+    async function lookupJavdbNameFromMapping(ja) {
+        if (!ja) return null;
+        const idx = await loadJavdbIndex();
+        const keys = [...new Set([ja, ...jaNameVariants(ja)])].map(javdbKey).filter(Boolean);
+        for (const k of keys) if (idx.jp[k]) return idx.jp[k];
+        for (const k of keys) if (idx.alias[k]) return idx.alias[k];
+        return null;
+    }
+
+    async function fetchFollowedName(slug, lookupJavdbName = lookupJavdbNameFromMapping) {
+        // 人工确认译名优先：日文页格式特殊、免费源查不到的少数演员，避免落到罗马音频次猜测。
+        const manual = NAME_OVERRIDES[slug];
+        if (manual) return manual;
         let ja = '';
         let firstError = null;
         const rememberError = (e) => { if (!firstError) firstError = e; };
@@ -4567,6 +4842,14 @@
             rememberError(e);
         }
         if (ja) {
+            // JavDB 映射表优先：jp 日文原名精确命中即返回，跳过后续 GetAV 反查。
+            // 源失败只记录日志，不影响 GetAV 链路的负缓存语义。
+            try {
+                const javdbZh = await lookupJavdbName(ja);
+                if (javdbZh) return javdbZh;
+            } catch (e) {
+                log('JavDB 日文名反查失败 ' + ja, e);
+            }
             const variants = jaNameVariants(ja);
             // 假名表记站点间可能不同，逐个变体试；只在日文名精确命中时才取中文名
             for (const v of variants) {

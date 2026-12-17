@@ -152,7 +152,7 @@ assert(localGetSnippet.includes('clearTimeout(timer)'), '原生请求完成后�
 
 /* ---------------- 详情影片级演员链：性别、顺序与数量防错配 ---------------- */
 
-const detailStarSnippet = extractFunction('    function parseGetavZhStar(html)', '    async function fetchFollowedName(slug)');
+const detailStarSnippet = extractFunction('    function parseGetavZhStar(html)', '    /* ---------------- JavDB 演员映射表');
 function makeDetailFetch(get, code = 'snos-494') {
     return new Function('DOMParser', 'HAN_RE', 'httpGet', 'film123avSlug', 'mapWithLimit', 'log',
         `${detailStarSnippet}; return { parseGetavZhStar, parseGetavVideoStars, fetchGetavDetailActresses };`)(
