@@ -65,8 +65,13 @@ function createHarness() {
         }
         play() {
             this.playCalls++;
+            const requestedSrc = this.src;
             this.paused = false;
             emit('play', { target: this });
+            if (this.rejectSources && this.rejectSources.has(requestedSrc)) {
+                this.paused = true;
+                return Promise.reject(Object.assign(new Error('Unsupported media source'), { name: 'NotSupportedError' }));
+            }
             return Promise.resolve();
         }
         load() { this.loadCalls++; }
@@ -147,6 +152,21 @@ function createHarness() {
     h.emit('error', { target: video });
     assert(state.failed && state.mode === 'original' && video.src.includes('static.worldstatic.com'), '全部版本失败后恢复原 MP4');
     assert(video.loop && !video.paused, '恢复原预览的 loop 和播放状态');
+    video.pause();
+}
+
+// SNOS-006 没有无码版：play() 直接拒绝时也要继续尝试实际存在的字幕版
+{
+    const h = createHarness();
+    const video = new h.FakeVideo('snos-006', '无码 SNOS-006');
+    video.rejectSources = new Set(['https://d.surrit.com/snos-006-uncensored-leak/preview.mp4']);
+    video.play();
+    await Promise.resolve();
+    const state = h.api.getState(video);
+    assert(state.candidateIndex === 1 &&
+        video.src === 'https://d.surrit.com/snos-006-chinese-subtitle/preview.mp4',
+    '首个地址 play() 拒绝后继续尝试 SNOS-006 字幕版');
+    assert(!state.failed && state.mode === 'external' && !video.paused, '有效候选不会因首个 404 被提前恢复原预览');
     video.pause();
 }
 

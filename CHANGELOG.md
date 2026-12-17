@@ -1,5 +1,10 @@
 # Changelog
 
+## [4.0.31-dev.30] - 2026-12-17
+
+- **修复 SNOS-006 等版本缺失时预览不回退**：MissAV 的 `snos-006-uncensored-leak/preview.mp4` 返回 404，但字幕版与原始番号地址存在。浏览器对缺失媒体可能直接拒绝 `play()`，旧逻辑将其视为全部失败并立即恢复原预览，跳过后续有效地址；现改为 `play()` Promise 拒绝或同步抛错时也按候选顺序尝试下一地址，全部失败才回退。候选序号校验避免旧播放 Promise 的延迟拒绝跳过新地址。
+- **验证**：新增 SNOS-006 首个地址 `play()` 拒绝后继续字幕版的回归测试。现有浏览器页面仅加载视频、不抓图片，实测首个 404 后约 1.6 秒切到 `snos-006-chinese-subtitle/preview.mp4`，`ready=true`、`failed=false`、播放状态正常。
+
 ## [4.0.31-dev.29] - 2026-12-17
 
 - **资料库 / 游戏中心图标与文字恢复同行**：两个入口不在多列分组内，会被通用 `a[title] { display:block }` 覆盖原站 Flex，导致 SVG 与文字上下排列。现仅在手机左侧抽屉中对 `/library`、`/games` 链接恢复 `display:flex`、`flex-direction:row`、`nowrap`、12px 间距与左对齐，和「我的订阅 / 收藏」等账户按钮一致；其他菜单及多列布局不变。
