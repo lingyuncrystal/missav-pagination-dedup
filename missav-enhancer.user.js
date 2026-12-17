@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.20
+// @version      4.0.31-dev.21
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，隐藏视频封面右上角收藏加号，其他译文保留页面原字号；演员跨页翻译独立执行、缓存立即写回，相同请求自动去重。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -2111,6 +2111,12 @@
             '<button id="mve-diag" style="flex:1;' + ghostBtn + '">诊断</button>' +
             '</div>' +
             '<button id="mve-getav-verify" style="width:100%;margin-top:8px;' + ghostBtn + '">打开 GetAV 验证页</button>' +
+            '<div style="display:flex;gap:8px;margin-top:8px">' +
+            '<input id="mve-actor-slug" placeholder="演员 slug（留空=当前页）" style="flex:1;min-width:0;padding:6px 8px;border-radius:6px;border:1px solid #3a4256;background:#1a1f2b;color:#d7dfef;font-size:12px">' +
+            '<button id="mve-actor-check" style="' + ghostBtn + '">演员译名自检</button>' +
+            '</div>' +
+            '<div style="margin-top:4px;font-size:11px;color:#8b93a5">自检会真实请求 123AV 日文页与 GetAV，逐项显示 HTTP 状态，判断 Alook 上 GetAV 跨站查询是否走通</div>' +
+            '<pre id="mve-actor-diag-out" style="display:none;margin-top:6px;padding:8px;border-radius:6px;background:#12151d;color:#9db8dd;font-size:11px;white-space:pre-wrap;word-break:break-all;max-height:320px;overflow:auto"></pre>' +
             '<pre id="mve-diag-out" style="display:none;margin-top:6px;padding:8px;border-radius:6px;background:#12151d;color:#9db8dd;font-size:11px;white-space:pre-wrap;word-break:break-all;max-height:180px;overflow:auto"></pre>' +
             '</div>' +
             '</details>' +
@@ -2182,6 +2188,7 @@
             importFile.value = ''; // 允许重复导入同一个文件
         });
         panel.querySelector('#mve-diag').addEventListener('click', runDiagnostics);
+        panel.querySelector('#mve-actor-check').addEventListener('click', runActorNameDiagnostics);
         panel.querySelector('#mve-getav-verify').addEventListener('click', openGetavVerifyPage);
         // 「重查未收录」：清掉 GetAV/Jable/Manko 的负缓存标记并立即重跑标题链。
         // 适用场景：明知某站刚收录了新片（负缓存 24h 内），不想等自动过期
@@ -2302,6 +2309,147 @@
             add('Jable 层状态', jableBlocked ? '本会话已停用（' + jableBlockReason + '）' : '正常');
         }
         add('提示', '以上结果可截图发给作者排查');
+    }
+
+    /* ---------------- 123AV 演员译名 GetAV 链路自检（Alook 等环境排障） ----------------
+     * 逐项真实请求并展示 HTTP 状态 / 耗时 / 解析结果，判断 GetAV 跨站查询是否走通。
+     * 只调用纯查询函数，不读写 nameCache，不污染用户已有译名缓存。 */
+    async function runActorNameDiagnostics() {
+        const out = panel.querySelector('#mve-actor-diag-out');
+        if (!out) return;
+        out.style.display = 'block';
+        const lines = [];
+        const add = (s) => { lines.push(s); out.textContent = lines.join('\n'); };
+        const timed = async (fn) => {
+            const t0 = Date.now();
+            try { return { ok: true, v: await fn(), ms: Date.now() - t0 }; }
+            catch (e) { return { ok: false, err: e, ms: Date.now() - t0 }; }
+        };
+        const fmt = (r) => r.ok
+            ? ('HTTP ' + (r.v && r.v.status) + ' · ' + r.ms + 'ms')
+            : ('✗ ' + ((r.err && r.err.message) || r.err || '失败') + ' · ' + r.ms + 'ms');
+        const errText = (e) => (e && e.message) || String(e || '');
+
+        // 目标 slug：输入框优先；留空则从当前页自动探测（演员专页 / 详情 chip）
+        let slug = (panel.querySelector('#mve-actor-slug').value || '').trim().toLowerCase();
+        if (!slug) {
+            try {
+                if (document.querySelector('h1.ahero__name')) {
+                    slug = location.pathname.split('/').filter(Boolean).pop().toLowerCase();
+                }
+            } catch (e) { /* ignore */ }
+        }
+        if (!slug) {
+            try {
+                const chip = document.querySelector('.watch__info-row dd.chips a.chip[href]');
+                const href = chip ? (chip.getAttribute('href') || '') : '';
+                if (chip && /\/(?:actresses?|actors?|stars?)\//i.test(href)) {
+                    slug = href.split('/').filter(Boolean).pop().toLowerCase();
+                }
+            } catch (e) { /* ignore */ }
+        }
+        if (!slug) slug = 'nao-suzu-mitake'; // 默认样本：格式特殊、免费源未收录
+
+        const ver = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '?';
+        add('=== 123AV 演员译名 GetAV 链路自检 ===');
+        add('脚本版本：' + ver + '（站点：' + SITE + '）');
+        add('目标演员 slug：' + slug);
+        add('GM_xmlhttpRequest：' + (typeof GM_xmlhttpRequest === 'function' ? '✓ 存在' : '✗ 不存在 → GetAV 跨站查询无法工作'));
+        add('');
+
+        // [1] 123AV 日文页（真实链路 URL），取日文原名
+        const jaUrl = 'https://123av.com/ja/actresses/' + encodeURIComponent(slug);
+        let ja = '';
+        add('[1] 123AV 日文页（真实链路，硬编码 123av.com）');
+        const jaReal = await timed(() => httpGet123avPage(jaUrl));
+        add('    ' + fmt(jaReal));
+        if (jaReal.ok && jaReal.v.status >= 200 && jaReal.v.status < 300) {
+            ja = parse123avJaName(jaReal.v.text);
+            add('    日文原名：' + (ja || '(解析不到 h1.ahero__name)'));
+        }
+        if (typeof GM_xmlhttpRequest === 'function') {
+            const jaGm = await timed(() => httpGet(jaUrl));
+            add('    GM 通道单测：' + fmt(jaGm) +
+                (jaGm.ok ? '，日文名 ' + (parse123avJaName(jaGm.v.text) || '(解析不到)') : ''));
+        }
+        add('');
+
+        // [2] JavDB 映射表按日文名命中（免费优先源，不需 GetAV）
+        add('[2] JavDB 映射表（jp 精确匹配）');
+        if (ja) {
+            const jr = await timed(() => lookupJavdbNameFromMapping(ja));
+            add('    ' + (jr.ok ? (jr.v ? '命中：' + jr.v : '未命中（走 GetAV 链）') + ' · ' + jr.ms + 'ms'
+                              : '✗ ' + errText(jr.err) + ' · ' + jr.ms + 'ms'));
+        } else {
+            add('    (无日文原名，跳过)');
+        }
+        add('');
+
+        const getavResults = [];
+
+        // [3] GetAV 日文搜索 /ja/search → star id
+        add('[3] GetAV 日文搜索 /ja/search → star id');
+        if (ja) {
+            const variants = jaNameVariants(ja);
+            for (const v of variants) {
+                const url = 'https://getav.net/ja/search?q=' + encodeURIComponent(v);
+                const r = await timed(() => httpGet(url));
+                let id = '';
+                if (r.ok && r.v.status >= 200 && r.v.status < 300) id = parseGetavJaStarId(r.v.text, variants);
+                getavResults.push({ url: url, r: r });
+                add('    ' + v + '：' + fmt(r) + (r.ok && r.v.status >= 200 && r.v.status < 300
+                    ? '，star id ' + (id || '(未命中)') : ''));
+                if (id) {
+                    const zurl = 'https://getav.net/zh/stars/' + id;
+                    const zr = await timed(() => httpGet(zurl));
+                    getavResults.push({ url: zurl, r: zr });
+                    let zh = '';
+                    if (zr.ok && zr.v.status >= 200 && zr.v.status < 300) zh = parseGetavZhStarName(zr.v.text);
+                    add('[4] GetAV 中文演员页 /zh/stars/' + id + '：' + fmt(zr) + (zh ? '，中文名 ' + zh : ''));
+                    break;
+                }
+            }
+        } else {
+            add('    (无日文原名，跳过)');
+        }
+        add('');
+
+        // [5] GetAV 罗马音兜底 /zh/search
+        add('[5] GetAV 罗马音兜底 /zh/search');
+        const romaji = nameSearchTerm(slug);
+        const rurl = 'https://getav.net/zh/search?q=' + encodeURIComponent(romaji);
+        const rr = await timed(() => httpGet(rurl));
+        getavResults.push({ url: rurl, r: rr });
+        let romajiZh = '';
+        if (rr.ok && rr.v.status >= 200 && rr.v.status < 300) romajiZh = parseGetavName(rr.v.text);
+        add('    ' + romaji + '：' + fmt(rr) + (romajiZh ? '，中文名 ' + romajiZh : (rr.ok ? '，(未命中)' : '')));
+        add('');
+
+        // [6] 完整链最终结果（复刻用户实际看到的译名）
+        add('[6] 完整链 fetchFollowedName 最终译名');
+        const fr = await timed(() => fetchFollowedName(slug));
+        add('    ' + (fr.ok ? (fr.v || '(未收录，保持原名)') : '✗ 抛错：' + errText(fr.err)) + ' · ' + fr.ms + 'ms');
+        add('');
+
+        // 结论：404 表示请求已到达 GetAV 只是未收录，算"走通"；网络错误/超时/5xx 才算未走通
+        const reached = getavResults.filter((x) => x.r.ok && x.r.v && x.r.v.status >= 200 && x.r.v.status < 500);
+        const netFail = getavResults.filter((x) => !x.r.ok);
+        add('=== 结论 ===');
+        if (!getavResults.length) {
+            add('✗ 未发起任何 GetAV 请求');
+        } else if (reached.length) {
+            add('✓ GetAV 跨站查询走通：' + reached.length + '/' + getavResults.length +
+                ' 个请求到达 GetAV（含 404 未收录）。若译名仍不对，属解析/收录问题，不是跨站通道问题。');
+        } else if (netFail.length === getavResults.length) {
+            add('✗ GetAV 跨站查询未走通：所有请求都在网络层失败（GM_xmlhttpRequest 无法连通 getav.net）。');
+            add('  Alook 常见原因：脚本管理器未授予跨域权限 / @connect 未生效 / 网络被拦截。');
+            add('  可点「打开 GetAV 验证页」对比顶层页面能否访问。');
+        } else {
+            const statuses = getavResults.map((x) => (x.r.ok ? x.r.v.status : errText(x.r.err))).join(', ');
+            add('⚠ GetAV 有响应但异常：' + statuses + '（403/429 多为限流或拦截，请稍后重试）。');
+        }
+        add('');
+        add('以上结果可截图发给作者排查');
     }
 
     /* ---------------- 导出 / 导入（跨浏览器迁移，文件可存 iCloud 云盘） ---------------- */

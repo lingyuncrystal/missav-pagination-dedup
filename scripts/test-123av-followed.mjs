@@ -614,4 +614,21 @@ const clearHandlerSnippet = extractFunction('        panel.querySelector(\'#mve-
 assert(/nameCache\s*=\s*\{\}/.test(clearHandlerSnippet) && /saveNameCache\(\)/.test(clearHandlerSnippet),
     '「清缓存」按钮同时清空并保存演员译名缓存，错译可被重新翻译');
 
-console.log('123AV 我的女演员、目录、页脚、演员专页译名、原字号保留、JavDB 映射表、括号名兜底与缓存清除单测全部通过');
+/* ---------------- GetAV 链路自检（Alook 排障）源码断言 ---------------- */
+assert(source.includes("id=\"mve-actor-check\""), '诊断面板有「演员译名自检」入口按钮');
+assert(source.includes("panel.querySelector('#mve-actor-check').addEventListener('click', runActorNameDiagnostics)"),
+    '自检按钮绑定 runActorNameDiagnostics');
+const diagSnippet = extractFunction('    async function runActorNameDiagnostics()', '    /* ---------------- 导出 / 导入');
+assert(diagSnippet.includes('https://123av.com/ja/actresses/'), '自检请求 123AV 日文页取原名');
+assert(diagSnippet.includes('https://getav.net/ja/search?q='), '自检请求 GetAV /ja/search 精确链');
+assert(diagSnippet.includes('https://getav.net/zh/stars/'), '自检请求 GetAV /zh/stars 中文演员页');
+assert(diagSnippet.includes('https://getav.net/zh/search?q='), '自检请求 GetAV /zh/search 罗马音兜底');
+assert(diagSnippet.includes('httpGet(jaUrl)'), '自检单独测 GM 通道读取日文页，便于区分原生 fetch 与 GM');
+assert(diagSnippet.includes('fetchFollowedName(slug)'), '自检复刻完整链最终译名');
+assert(/GetAV 跨站查询走通/.test(diagSnippet) && /GetAV 跨站查询未走通/.test(diagSnippet),
+    '自检给出「走通 / 未走通」明确结论');
+assert(/status >= 200 && status < 500|status >= 200 && x\.r\.v\.status < 500/.test(diagSnippet),
+    '自检把 404 未收录判定为已走通（请求已到达 GetAV）');
+assert(!/saveNameCache\(|nameCache\s*=/.test(diagSnippet), '自检只读不写 nameCache，不污染用户缓存');
+
+console.log('123AV 我的女演员、目录、页脚、演员专页译名、原字号保留、JavDB 映射表、括号名兜底、缓存清除与 GetAV 链路自检单测全部通过');
