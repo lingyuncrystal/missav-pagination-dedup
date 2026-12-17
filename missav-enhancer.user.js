@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.26
+// @version      4.0.31-dev.27
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，隐藏视频封面右上角收藏加号，其他译文保留页面原字号；演员跨页翻译独立执行、缓存立即写回，相同请求自动去重。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -680,6 +680,369 @@
     }
 
     /* ================================================================
+     * 模块四-d getav-long-preview：GetAV 封面改用 MissAV 60 秒预览
+     * 只有用户触发原短预览的 play 事件后才按番号查询，不预加载整页视频。
+     * Manko 搜索结果必须精确匹配番号；详情仅接受 surrit.com 的 HTTPS M3U8。
+     * iOS/Alook 用原生 HLS，其他浏览器在首次需要时加载 hls.js；任何失败都
+     * 恢复原 MP4。每个视频用 WeakMap 隔离异步状态，暂停/离开使旧请求失效。
+     * ================================================================ */
+
+    const GETAV_LONG_PREVIEW_SECONDS = 60;
+    const GETAV_LONG_PREVIEW_TTL = 24 * 60 * 60 * 1000;
+    const getavLongPreviewStates = new WeakMap();
+    let getavLongPreviewInstalled = false;
+    let getavHlsLibraryPromise = null;
+
+    function normalizeGetavLongPreviewCode(value) {
+        const text = baseCodeFromSlug(String(value || '').toLowerCase());
+        const match = text.match(/[a-z]{1,12}[-_\s]?\d{1,7}/i);
+        return match ? match[0].replace(/[^a-z0-9]/g, '') : '';
+    }
+
+    function mankoRowMatchesLongPreview(row, slug) {
+        const expected = normalizeGetavLongPreviewCode(slug);
+        if (!expected || !row || typeof row !== 'object') return false;
+        const values = [row.title, row.code, row.slug, row.movie_code, row.name];
+        if (Array.isArray(row.title_display_name)) {
+            row.title_display_name.forEach((item) => values.push(item && item.title));
+        }
+        return values.some((value) => {
+            const matches = String(value || '').match(/[a-z]{1,12}[-_\s]?\d{1,7}/ig) || [];
+            return matches.some((match) => normalizeGetavLongPreviewCode(match) === expected);
+        });
+    }
+
+    function validMissavLongPreviewUrl(value) {
+        try {
+            if (typeof value !== 'string' || !value.trim()) return null;
+            const url = new URL(value.trim());
+            if (url.protocol !== 'https:' || url.username || url.password) return null;
+            if (url.hostname !== 'surrit.com' && !url.hostname.endsWith('.surrit.com')) return null;
+            if (!url.pathname.toLowerCase().endsWith('.m3u8')) return null;
+            return url.href;
+        } catch {
+            return null;
+        }
+    }
+
+    async function fetchMissavLongPreview(slug) {
+        const now = Date.now();
+        const hit = cache[slug];
+        if (hit && now - (hit.missavLongPreviewAt || 0) < GETAV_LONG_PREVIEW_TTL) {
+            const cachedUrl = validMissavLongPreviewUrl(hit.missavLongPreview);
+            if (cachedUrl) return cachedUrl;
+            if (hit.missavLongPreviewMiss) return null;
+        }
+        try {
+            const list = await fetchMankoApi('swx/movie/search?keyword=' + encodeURIComponent(slug) + '&size=24&page=1');
+            const rows = Array.isArray(list) ? list : (Array.isArray(list && list.data) ? list.data : []);
+            // 绝不能沿用标题链的 rows[0] 兜底：搜索相近番号时会把预览换成别的影片。
+            const matches = rows.filter((row) => mankoRowMatchesLongPreview(row, slug) && row && row._id).slice(0, 2);
+            for (const row of matches) {
+                const detail = await fetchMankoApi('swx/movie/detail/' + encodeURIComponent(row._id));
+                const url = validMissavLongPreviewUrl(detail && detail.missav_video);
+                if (!url) continue;
+                cache[slug] = Object.assign(cache[slug] || {}, {
+                    missavLongPreview: url,
+                    missavLongPreviewAt: Date.now(),
+                });
+                delete cache[slug].missavLongPreviewMiss;
+                saveCache(cache);
+                return url;
+            }
+            // 搜索无精确结果或明确没有可用 MissAV 流才负缓存；网络异常在 catch 中直接返回。
+            const missedAt = Date.now();
+            cache[slug] = Object.assign(cache[slug] || {}, {
+                missavLongPreviewMiss: missedAt,
+                missavLongPreviewAt: missedAt,
+            });
+            delete cache[slug].missavLongPreview;
+            saveCache(cache);
+            return null;
+        } catch (e) {
+            log('GetAV 长预览查询失败 ' + slug, e);
+            return null;
+        }
+    }
+
+    function findGetavLongPreviewSlug(video) {
+        let node = video;
+        for (let depth = 0; node && depth < 8 && node !== document.body; depth++) {
+            const link = (typeof node.matches === 'function' && node.matches('a[href*="/videos/"]'))
+                ? node : (typeof node.querySelector === 'function' ? node.querySelector('a[href*="/videos/"]') : null);
+            const slug = link && slugFromHref(link.href || link.getAttribute('href'));
+            if (slug && normalizeGetavLongPreviewCode(slug)) return slug;
+            node = node.parentElement;
+        }
+        return null;
+    }
+
+    function getavLongPreviewState(video) {
+        let state = getavLongPreviewStates.get(video);
+        if (!state) {
+            state = {
+                originalSrc: (typeof video.getAttribute === 'function' && video.getAttribute('src')) || video.currentSrc || video.src,
+                originalLoop: video.loop,
+                mode: 'original',
+                token: 0,
+                wantPlay: false,
+                done: false,
+                failed: false,
+                ready: false,
+                hls: null,
+                attachTimer: null,
+                ignorePauseEvent: false,
+                restoring: false,
+            };
+            getavLongPreviewStates.set(video, state);
+        }
+        return state;
+    }
+
+    function clearGetavLongPreviewTimer(state) {
+        if (state.attachTimer) clearTimeout(state.attachTimer);
+        state.attachTimer = null;
+    }
+
+    function destroyGetavLongPreviewHls(state) {
+        if (state.hls && typeof state.hls.destroy === 'function') {
+            try { state.hls.destroy(); } catch (e) {}
+        }
+        state.hls = null;
+    }
+
+    function pauseGetavLongPreviewVideo(video, state) {
+        if (typeof video.pause !== 'function') return;
+        state.ignorePauseEvent = !video.paused;
+        video.pause();
+    }
+
+    function restoreGetavOriginalPreview(video, state, resume, failed = true) {
+        if (!state || state.restoring) return;
+        state.restoring = true;
+        state.token++;
+        state.wantPlay = !!resume;
+        state.done = false;
+        state.ready = false;
+        state.failed = failed;
+        state.mode = 'original';
+        clearGetavLongPreviewTimer(state);
+        destroyGetavLongPreviewHls(state);
+        pauseGetavLongPreviewVideo(video, state);
+        video.loop = state.originalLoop;
+        if (state.originalSrc) video.src = state.originalSrc;
+        if (typeof video.load === 'function') {
+            try { video.load(); } catch (e) {}
+        }
+        state.restoring = false;
+        if (resume && video.isConnected !== false && typeof video.play === 'function') {
+            // failed=true 时 play 捕获监听直接放行，避免回退后再次进入增强流程。
+            try {
+                const playing = video.play();
+                if (playing && typeof playing.catch === 'function') playing.catch(() => {});
+            } catch (e) {}
+        }
+    }
+
+    function currentGetavLongPreviewRequest(video, state, token) {
+        return getavLongPreviewStates.get(video) === state && state.token === token &&
+            state.wantPlay && video.isConnected !== false && config.getavLongPreview && !isGetavVideoDetailPage();
+    }
+
+    function stopOtherGetavLongPreviews(current) {
+        document.querySelectorAll('video').forEach((other) => {
+            if (other === current) return;
+            const state = getavLongPreviewStates.get(other);
+            if (!state || (!state.wantPlay && other.paused)) return;
+            state.wantPlay = false;
+            if (state.mode === 'loading') restoreGetavOriginalPreview(other, state, false, false);
+            else pauseGetavLongPreviewVideo(other, state);
+        });
+    }
+
+    function loadGetavHlsLibrary() {
+        const root = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+        const existing = window.Hls || root.Hls;
+        if (existing) return Promise.resolve(existing);
+        if (getavHlsLibraryPromise) return getavHlsLibraryPromise;
+        getavHlsLibraryPromise = new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            let settled = false;
+            const finish = (error) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (error) reject(error);
+                else resolve(window.Hls || root.Hls);
+            };
+            const timer = setTimeout(() => finish(new Error('hls.js 加载超时')), 15000);
+            script.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+            script.async = true;
+            script.onload = () => {
+                const Hls = window.Hls || root.Hls;
+                finish(Hls ? null : new Error('hls.js 未注册'));
+            };
+            script.onerror = () => finish(new Error('hls.js 加载失败'));
+            (document.head || document.documentElement).appendChild(script);
+        }).catch((e) => {
+            getavHlsLibraryPromise = null;
+            throw e;
+        });
+        return getavHlsLibraryPromise;
+    }
+
+    function playGetavExternalPreview(video, state, token) {
+        if (!currentGetavLongPreviewRequest(video, state, token) || typeof video.play !== 'function') return;
+        try {
+            const playing = video.play();
+            if (playing && typeof playing.catch === 'function') {
+                playing.catch(() => {
+                    if (currentGetavLongPreviewRequest(video, state, token)) {
+                        restoreGetavOriginalPreview(video, state, true, true);
+                    }
+                });
+            }
+        } catch (e) {
+            if (currentGetavLongPreviewRequest(video, state, token)) restoreGetavOriginalPreview(video, state, true, true);
+        }
+    }
+
+    function attachGetavNativePreview(video, state, token, url) {
+        state.mode = 'external';
+        state.ready = false;
+        video.loop = false;
+        video.src = url;
+        if (typeof video.load === 'function') video.load();
+        playGetavExternalPreview(video, state, token);
+    }
+
+    function attachGetavHlsPreview(video, state, token, url, Hls) {
+        if (!Hls || typeof Hls.isSupported !== 'function' || !Hls.isSupported()) throw new Error('当前浏览器不支持 HLS');
+        const hls = new Hls({ enableWorker: true });
+        state.hls = hls;
+        state.mode = 'external';
+        state.ready = false;
+        video.loop = false;
+        hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+            if (currentGetavLongPreviewRequest(video, state, token) && state.hls === hls) hls.loadSource(url);
+        });
+        hls.on(Hls.Events.MANIFEST_PARSED, () => playGetavExternalPreview(video, state, token));
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+            // 暂停后到达的 fatal 错误同样要清理；但只按暂停前的播放意图决定是否恢复播放。
+            if (data && data.fatal && getavLongPreviewStates.get(video) === state &&
+                state.token === token && state.hls === hls && !state.restoring) {
+                restoreGetavOriginalPreview(video, state, state.wantPlay, true);
+            }
+        });
+        hls.attachMedia(video);
+    }
+
+    async function startGetavLongPreview(video, state) {
+        const token = ++state.token;
+        const slug = state.slug;
+        try {
+            const url = await fetchMissavLongPreview(slug);
+            if (!currentGetavLongPreviewRequest(video, state, token)) return;
+            if (!url) {
+                restoreGetavOriginalPreview(video, state, true, true);
+                return;
+            }
+            state.attachTimer = setTimeout(() => {
+                if (currentGetavLongPreviewRequest(video, state, token) && !state.ready) {
+                    restoreGetavOriginalPreview(video, state, true, true);
+                }
+            }, 15000);
+            const native = typeof video.canPlayType === 'function' &&
+                (video.canPlayType('application/vnd.apple.mpegurl') || video.canPlayType('application/x-mpegURL'));
+            if (native) {
+                attachGetavNativePreview(video, state, token, url);
+                return;
+            }
+            const Hls = await loadGetavHlsLibrary();
+            if (!currentGetavLongPreviewRequest(video, state, token)) return;
+            attachGetavHlsPreview(video, state, token, url, Hls);
+        } catch (e) {
+            if (currentGetavLongPreviewRequest(video, state, token)) {
+                log('GetAV 长预览播放失败 ' + slug, e);
+                restoreGetavOriginalPreview(video, state, true, true);
+            }
+        }
+    }
+
+    function onGetavLongPreviewPlay(event) {
+        const video = event.target;
+        if (!config.getavLongPreview || SITE !== 'getav' || isGetavVideoDetailPage()) return;
+        if (!video || video.tagName !== 'VIDEO') return;
+        let state = getavLongPreviewStates.get(video);
+        if (!state && !isPreviewVideo(video)) return;
+        state = state || getavLongPreviewState(video);
+        state.wantPlay = true;
+        stopOtherGetavLongPreviews(video);
+        if (state.mode === 'external') {
+            if (state.done) {
+                state.done = false;
+                try { video.currentTime = 0; } catch (e) {}
+            }
+            return;
+        }
+        if (state.mode === 'loading' || state.failed) return;
+        const slug = findGetavLongPreviewSlug(video);
+        if (!slug || !state.originalSrc) {
+            state.failed = true;
+            return;
+        }
+        state.slug = slug;
+        state.mode = 'loading';
+        pauseGetavLongPreviewVideo(video, state);
+        startGetavLongPreview(video, state);
+    }
+
+    function onGetavLongPreviewPause(event) {
+        const state = getavLongPreviewStates.get(event.target);
+        if (!state || state.restoring) return;
+        if (state.ignorePauseEvent) {
+            state.ignorePauseEvent = false;
+            return;
+        }
+        state.wantPlay = false;
+        if (state.mode === 'loading') restoreGetavOriginalPreview(event.target, state, false, false);
+    }
+
+    function onGetavLongPreviewTimeupdate(event) {
+        const video = event.target;
+        const state = getavLongPreviewStates.get(video);
+        if (!state || state.mode !== 'external' || state.done || video.currentTime < GETAV_LONG_PREVIEW_SECONDS) return;
+        state.done = true;
+        state.wantPlay = false;
+        pauseGetavLongPreviewVideo(video, state);
+    }
+
+    function onGetavLongPreviewPlaying(event) {
+        const state = getavLongPreviewStates.get(event.target);
+        if (!state || state.mode !== 'external') return;
+        state.ready = true;
+        clearGetavLongPreviewTimer(state);
+        stopOtherGetavLongPreviews(event.target);
+    }
+
+    function onGetavLongPreviewError(event) {
+        const video = event.target;
+        const state = getavLongPreviewStates.get(video);
+        if (!state || state.mode !== 'external' || state.restoring) return;
+        restoreGetavOriginalPreview(video, state, state.wantPlay, true);
+    }
+
+    function initGetavLongPreview() {
+        if (getavLongPreviewInstalled || !config.getavLongPreview) return;
+        getavLongPreviewInstalled = true;
+        document.addEventListener('play', onGetavLongPreviewPlay, true);
+        document.addEventListener('pause', onGetavLongPreviewPause, true);
+        document.addEventListener('timeupdate', onGetavLongPreviewTimeupdate, true);
+        document.addEventListener('playing', onGetavLongPreviewPlaying, true);
+        document.addEventListener('error', onGetavLongPreviewError, true);
+    }
+
+    /* ================================================================
      * 模块五 titles：标题修正（中文标题链：缓存 → GetAV → Manko → 大模型）
      * 大模型服务商预设见 PROVIDERS：选中即自动填好地址与默认模型，
      * 用户只需粘贴 Key；「自定义」保留手填入口（OpenAI 兼容接口）。
@@ -712,6 +1075,7 @@
         gridEnabled: true, // 片单网格化总开关（保存后刷新页面生效）
         previewExclusive: true, // 预览独占：新预览播放时自动暂停上一个（保存后刷新页面生效）
         getavNoAutoplay: true, // GetAV 视频详情：禁止自动播放，用户主动播放后不再拦截
+        getavLongPreview: true, // GetAV 列表：用户触发预览后改用 MissAV 流，最多播放 60 秒
         noPreviewAutoplay: true, // 123AV 列表：禁止预览视频自动播放，用户主动点按仍可预览
     };
 
@@ -2228,6 +2592,7 @@
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-grid" type="checkbox"> 启用片单网格化（刷新生效）</label>' +
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-preview" type="checkbox"> 预览独占：同时只播放一个预览视频（刷新生效）</label>' +
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-getav-no-autoplay" type="checkbox"> 禁止视频详情自动播放（手动点击仍可播放）</label>' +
+            '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-getav-long-preview" type="checkbox"> GetAV 封面 60 秒长预览（失败恢复原预览，刷新生效）</label>' +
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-no-preview-autoplay" type="checkbox"> 禁止列表预览自动播放（123AV，手动点按仍可预览）</label>' +
             '</div>' +
             '</details>' +
@@ -2273,8 +2638,10 @@
             });
         }
         if (SITE !== 'getav') {
-            const label = panel.querySelector('#mve-getav-no-autoplay').closest('label');
-            if (label) label.style.display = 'none';
+            ['#mve-getav-no-autoplay', '#mve-getav-long-preview'].forEach((sel) => {
+                const label = panel.querySelector(sel).closest('label');
+                if (label) label.style.display = 'none';
+            });
         } else {
             const verify = panel.querySelector('#mve-getav-verify');
             if (verify) verify.style.display = 'none';
@@ -2308,6 +2675,7 @@
                 gridEnabled: panel.querySelector('#mve-grid').checked,
                 previewExclusive: panel.querySelector('#mve-preview').checked,
                 getavNoAutoplay: panel.querySelector('#mve-getav-no-autoplay').checked,
+                getavLongPreview: panel.querySelector('#mve-getav-long-preview').checked,
                 noPreviewAutoplay: panel.querySelector('#mve-no-preview-autoplay').checked,
                 showButton: panel.querySelector('#mve-showbtn').checked,
             };
@@ -2691,6 +3059,7 @@
             panel.querySelector('#mve-grid').checked = config.gridEnabled;
             panel.querySelector('#mve-preview').checked = config.previewExclusive;
             panel.querySelector('#mve-getav-no-autoplay').checked = config.getavNoAutoplay;
+            panel.querySelector('#mve-getav-long-preview').checked = config.getavLongPreview;
             panel.querySelector('#mve-no-preview-autoplay').checked = config.noPreviewAutoplay;
             panel.querySelector('#mve-showbtn').checked = config.showButton;
             if (lastError) msg('上次出错：' + lastError);
@@ -5731,6 +6100,7 @@
 
     // 此入口不依赖 body，也不写 DOM；必须在播放器开始加载前安装。
     if (SITE === 'getav') safe('getav-no-autoplay', initGetavNoAutoplay);
+    if (SITE === 'getav') safe('getav-long-preview', initGetavLongPreview);
     if (SITE === '123av') safe('123av-preview-guard', init123avPreviewGuard);
 
     if (document.readyState === 'loading') {
