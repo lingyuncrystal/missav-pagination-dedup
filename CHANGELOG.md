@@ -1,5 +1,10 @@
 # Changelog
 
+## [4.0.31-dev.29] - 2026-12-17
+
+- **资料库 / 游戏中心图标与文字恢复同行**：两个入口不在多列分组内，会被通用 `a[title] { display:block }` 覆盖原站 Flex，导致 SVG 与文字上下排列。现仅在手机左侧抽屉中对 `/library`、`/games` 链接恢复 `display:flex`、`flex-direction:row`、`nowrap`、12px 间距与左对齐，和「我的订阅 / 收藏」等账户按钮一致；其他菜单及多列布局不变。
+- **真站验证**：390px 视口下，两个入口的计算样式均为 `flex / row / nowrap`，SVG 与文字 `y` 坐标分别相同（资料库 551 / 551，游戏中心 820 / 820）。全程未抓取网站图片。
+
 ## [4.0.31-dev.28] - 2026-12-17
 
 - **修复 GetAV 手机左侧菜单完全不命中**：真站当前侧栏使用 `fixed inset-y-0 start-0`，且没有 `data-state="open"`；dev.26 只匹配 `left-0[data-state="open"]`，导致规则从未生效。现加入当前结构选择器并保留旧 Dialog / Vaul 兼容。390px 视口实测三组菜单均为两列，列宽 113px、间距 6px、最小触摸高度 40px。

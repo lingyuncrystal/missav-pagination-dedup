@@ -41,6 +41,12 @@ assert(css.includes('min-height: 40px !important'),
     '菜单项保留适合触摸的最小高度');
 assert(css.includes('justify-content: center !important') && css.includes('text-align: center !important'),
     '菜单文字与图标在网格项内居中');
+assert(css.includes('a[href$="/library"]') && css.includes('a[href$="/games"]'),
+    '资料库与游戏中心单独修复通用标题样式覆盖');
+assert(css.includes('flex-direction: row !important') && css.includes('flex-wrap: nowrap !important'),
+    '资料库与游戏中心的图标和文字保持同一行');
+assert(css.includes('justify-content: flex-start !important') && css.includes('text-align: start !important'),
+    '两个入口与账户按钮一样从左对齐');
 assert(!css.includes('fetch(') && !css.includes('httpGet') && !css.includes('<img'),
     '菜单增强不发起请求也不获取图片');
 assert(source.includes('不搬动 React 管理的节点，也不绑定点击事件'),
