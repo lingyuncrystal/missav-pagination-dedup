@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.24
+// @version      4.0.31-dev.25
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，隐藏视频封面右上角收藏加号，其他译文保留页面原字号；演员跨页翻译独立执行、缓存立即写回，相同请求自动去重。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -541,11 +541,14 @@
 
     /* ================================================================
      * 模块四-c 123av-preview-no-autoplay：列表卡片预览自动播放拦截
-     * 123AV 列表卡片悬停时站点会自动播放预览视频（loop 的 <video> 或
-     * preview.mp4），有时只浮出播放按钮。用户诉求：禁止「自动」预览，
-     * 但保留主动点按/触摸触发的预览。
-     * 复刻 GetAV no-autoplay 的手势白名单：无近期用户手势的预览 play
-     * 立即暂停；用户 pointerdown/touchstart/keydown 后短时窗内的放行。
+     * 123AV 卡片预览由 Alpine 组件 preview() 管理：
+     * - hover 端 mouseenter 延迟 150ms → start() → video.style.display='block' + play()
+     * - touch 端 touchstart 直接 start()（列表滑动也会误触发）
+     * 站点只有 pause() 才会把 video 隐藏；只 pause 不隐藏会留下原生播放按钮。
+     * 本模块：
+     * - 无用户手势的 play：调用 Alpine 组件 stop() 隐藏视频并还原封面
+     * - 桌面 pointerdown / 键盘：短时窗白名单，保留手动预览
+     * - 触摸：拦截 touchstart 避免滑动误触发，仅 touchend 判定为轻点时手动 start()
      * 只动预览视频（isPreviewVideo），不碰详情页主播放器；捕获阶段监听，
      * 对动态插入的 video 同样生效。document-start 安装，早于站点播放器。
      * ================================================================ */
@@ -556,7 +559,24 @@
     const previewManualVideos = new WeakSet();
     let previewManualTarget = null;
     let previewManualAt = 0;
+    let previewManualFrame = null;
+    let previewTouch = null;
     let previewGuardInstalled = false;
+
+    function findPreviewFrame(el) {
+        let node = el;
+        while (node && node !== document.documentElement) {
+            const stack = node._x_dataStack;
+            if (Array.isArray(stack)) {
+                for (const frame of stack) {
+                    if (frame && typeof frame.start === 'function' &&
+                        typeof frame.stop === 'function' && 'active' in frame) return frame;
+                }
+            }
+            node = node.parentElement;
+        }
+        return null;
+    }
 
     function notePreviewManual(event) {
         if (!config.noPreviewAutoplay || SITE !== '123av' || is123avVideoDetailPage()) return;
@@ -568,6 +588,53 @@
         previewManualAt = Date.now();
     }
 
+    function notePreviewTouchStart(event) {
+        if (!config.noPreviewAutoplay || SITE !== '123av' || is123avVideoDetailPage()) return;
+        if (event.isTrusted === false) return;
+        const t = event.target;
+        if (!t || typeof t.closest !== 'function') return;
+        // 收藏按钮等控件不按预览处理，避免影响站点交互
+        if (t.closest('button, input, select, textarea')) return;
+        const frame = findPreviewFrame(t);
+        if (!frame) return;
+        const touch = event.touches && event.touches[0];
+        previewTouch = {
+            frame,
+            target: t.closest('.card, .card__poster, [x-data]') || t,
+            x: touch ? touch.clientX || 0 : 0,
+            y: touch ? touch.clientY || 0 : 0,
+            at: Date.now(),
+            id: touch ? touch.identifier : null,
+        };
+        // 截断站点 touchstart → preview.start()，避免滑动列表时自动预览；
+        // 不调用 preventDefault，保留卡片点击跳转。
+        if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+    }
+
+    function notePreviewTouchEnd(event) {
+        if (!previewTouch) return;
+        const pending = previewTouch;
+        previewTouch = null;
+        if (!config.noPreviewAutoplay || SITE !== '123av' || is123avVideoDetailPage()) return;
+        const touch = event.changedTouches && event.changedTouches[0];
+        if (!touch) return;
+        if (pending.id !== null && touch.identifier !== pending.id) return;
+        const moved = Math.hypot((touch.clientX || 0) - pending.x, (touch.clientY || 0) - pending.y);
+        if (moved > 12 || Date.now() - pending.at > 700) return;
+        // 只有短距离、短时间的轻点才算手动预览；滑动/长按不触发
+        if (previewManualFrame && previewManualFrame !== pending.frame) {
+            try { previewManualFrame.stop(); } catch (e) {}
+        }
+        previewManualFrame = pending.frame;
+        previewManualTarget = pending.target;
+        previewManualAt = Date.now();
+        try { pending.frame.start(); } catch (e) {}
+    }
+
+    function notePreviewTouchCancel() {
+        previewTouch = null;
+    }
+
     function guardPreviewAutoplay(video, event) {
         if (!config.noPreviewAutoplay || SITE !== '123av' || is123avVideoDetailPage()) return;
         if (!video || video.tagName !== 'VIDEO' || !isPreviewVideo(video)) return;
@@ -577,34 +644,37 @@
             previewManualVideos.add(video);
         }
         if (previewManualVideos.has(video)) return;
-        // 无手势的自动播放：暂停，并从 Alpine holdPreviews 移除该 id 还原封面
+        // 无手势的自动播放：暂停 + 隐藏视频（否则原生播放按钮会留在封面上）
         video.autoplay = false;
-        if (typeof video.removeAttribute === 'function') video.removeAttribute('autoplay');
+        if (typeof video.removeAttribute === 'function') {
+            video.removeAttribute('autoplay');
+            video.removeAttribute('controls');
+        }
+        if ('controls' in video) video.controls = false;
         if (!video.paused && typeof video.pause === 'function') video.pause();
         if (event) {
             if (typeof event.preventDefault === 'function') event.preventDefault();
             if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
         }
-        const keepId = (video.id || '').replace(/^preview-/, '');
-        if (keepId) {
-            document.querySelectorAll('[x-data]').forEach((el) => {
-                (el._x_dataStack || []).forEach((frame) => {
-                    if (!frame || !Array.isArray(frame.holdPreviews)) return;
-                    const rest = frame.holdPreviews.filter((id) => id !== keepId);
-                    if (rest.length !== frame.holdPreviews.length) {
-                        frame.holdPreviews.splice(0, frame.holdPreviews.length, ...rest);
-                    }
-                });
-            });
+        const frame = findPreviewFrame(video);
+        if (frame && typeof frame.stop === 'function') {
+            try {
+                frame.active = false;
+                frame.stop();
+            } catch (e) {}
         }
+        // 兜底：某些版本 Alpine 未挂数据栈时也要把预览层藏回封面
+        if (video.style) video.style.display = 'none';
     }
 
     function init123avPreviewGuard() {
         if (previewGuardInstalled) return;
         previewGuardInstalled = true;
         document.addEventListener('pointerdown', notePreviewManual, true);
-        document.addEventListener('touchstart', notePreviewManual, true);
         document.addEventListener('keydown', notePreviewManual, true);
+        document.addEventListener('touchstart', notePreviewTouchStart, true);
+        document.addEventListener('touchend', notePreviewTouchEnd, true);
+        document.addEventListener('touchcancel', notePreviewTouchCancel, true);
         document.addEventListener('play', (event) => guardPreviewAutoplay(event.target, event), true);
         document.addEventListener('playing', (event) => guardPreviewAutoplay(event.target, event), true);
     }

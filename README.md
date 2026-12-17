@@ -41,6 +41,8 @@ MissAV 列表页码翻页时，服务端常在页边界返回与之前页面重�
 
 手机端点卡片、桌面端悬停卡片时会播放预览视频，但站点不会收起上一张卡片的预览——连点多张会多个视频同时挂着播放，浪费流量。本功能在新预览开播时自动暂停其余预览、并让旧卡片**还原显示封面图**；只作用于卡片预览，不影响详情页主播放器。
 
+123AV 列表另有「禁止列表预览自动播放（手动点按仍可预览）」开关（默认开启）：无手势的悬停预览会立即收起并还原封面，不会在封面上留下原生播放按钮；移动端滑动列表不再误触发预览，只有轻点卡片才会手动播放预览。详情视频页的主播放器完全不受影响。
+
 ## 功能五：Jable 标题增强
 
 在 Jable 列表页自动识别卡片标题语言（含假名⇒日文、有汉字无假名⇒中文）：
@@ -134,7 +136,7 @@ https://www.123av.me/cn  https://www.123av.me/cn/*
 | rescue | 反爬自救：站点偶尔返回永久空白的 JS 验证页，检测后给 URL 加无用参数刷新绕过 |
 | grid | 片单网格化：复用站点自带 Tailwind 工具类；只调 class 与节点位置，不破坏 Alpine.js；MissAV Plus 注入错位的筛选条自动移回 |
 | dedup | 翻页去重：从 URL `?page=` 取页码，按「路径 + 查询参数」区分列表；重复卡片 `display: none` 隐藏，`sessionStorage` 会话级存储 |
-| preview | 预览独占：`play` 事件不冒泡，在 document 捕获阶段监听；新预览开播时暂停其余预览，并把旧卡片 id 从 Alpine `holdPreviews` 状态数组移除以还原封面（识别特征：`loop` 循环或 preview.mp4 源），不碰详情页主播放器 |
+| preview | 预览独占与 123AV 列表预览拦截：`play` 事件不冒泡，在 document 捕获阶段监听；新预览开播时暂停其余预览，并把旧卡片 id 从 Alpine `holdPreviews` 状态数组移除以还原封面（识别特征：`loop` 循环或 preview.mp4 源），不碰详情页主播放器。123AV 无手势预览还会移除 `controls`、调用 Alpine `preview()` 的 `stop()` 并隐藏视频，避免封面残留播放按钮；触摸端截断 `touchstart`，仅 `touchend` 轻点（< 12px、< 700ms）才手动 `start()` |
 | titles | 标题修正：隐藏 iframe 抓 `/ja/` 页面（站点有 Cloudflare 人机验证，fetch/XHR 拿不到未缓存页面，iframe 让浏览器自己完成验证）；大模型重译兼容 OpenAI 格式 `/chat/completions`（404 时自动发现可用模型），每批 ≤20 条，`response_format` 不支持时自动降级。Jable 走独立流程：按假名/汉字判定标题语言，中文加「字幕」徽章、日文记缓存后走同一套大模型翻译，中文原文不入缓存避免污染多站共用缓存 |
 | settings-ui | 浮动按钮 + 设置面板；大模型服务预设（`PROVIDERS`）下拉选择自动填地址/模型，旧配置按 baseUrl 反推归类；`GM_setValue` 持久缓存 slug → 日文/中文标题；Jable 上自动隐藏 MissAV 专属开关；MissAV Plus 重渲染标题时由 MutationObserver 防抖回写 |
 | getav-ui | GetAV 界面增强（原独立脚本并入）：解除标题截断、title 属性补全、列表页标题放大、订阅页三列网格；独立 MutationObserver 增量扫描新增节点 |
@@ -142,7 +144,7 @@ https://www.123av.me/cn  https://www.123av.me/cn/*
 
 ## 版本
 
-当前版本：**4.0.31-dev.24**（研发版；正式版为 4.3.1），详见 [CHANGELOG](./CHANGELOG.md)。
+当前版本：**4.0.31-dev.25**（研发版；正式版为 4.3.1），详见 [CHANGELOG](./CHANGELOG.md)。
 
 ## 发布流程
 
