@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.25
+// @version      4.0.31-dev.26
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，隐藏视频封面右上角收藏加号，其他译文保留页面原字号；演员跨页翻译独立执行、缓存立即写回，相同请求自动去重。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -2973,6 +2973,68 @@
         @media (hover: none), (pointer: coarse) {
             li.relative.group > button.absolute.opacity-0 {
                 opacity: 1 !important;
+            }
+        }
+
+        /* ============ 手机端左侧抽屉：菜单项自适应多列 ============
+         * 只匹配处于 open 状态的左侧 Dialog / Vaul 抽屉，且分组至少有 4 个
+         * 直接链接（或 4 个含链接的 li），避免误伤账户区、其他弹窗和桌面导航。
+         * 纯 CSS 随抽屉状态自动生效，不搬动 React 管理的节点，也不绑定点击事件。 */
+        @media (max-width: 767px) {
+            :is(
+                [role="dialog"].fixed.inset-y-0.left-0[data-state="open"],
+                aside.fixed.inset-y-0.left-0[data-state="open"],
+                [data-vaul-drawer-direction="left"][data-state="open"]
+            ) :is(nav, div.flex.flex-col, ul):has(> a[href]:nth-child(4)),
+            :is(
+                [role="dialog"].fixed.inset-y-0.left-0[data-state="open"],
+                aside.fixed.inset-y-0.left-0[data-state="open"],
+                [data-vaul-drawer-direction="left"][data-state="open"]
+            ) ul:has(> li:nth-child(4) > a[href]) {
+                display: grid !important;
+                grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)) !important;
+                gap: 6px !important;
+                width: 100% !important;
+            }
+            :is(
+                [role="dialog"].fixed.inset-y-0.left-0[data-state="open"],
+                aside.fixed.inset-y-0.left-0[data-state="open"],
+                [data-vaul-drawer-direction="left"][data-state="open"]
+            ) :is(nav, div.flex.flex-col, ul):has(> a[href]:nth-child(4)) > a[href],
+            :is(
+                [role="dialog"].fixed.inset-y-0.left-0[data-state="open"],
+                aside.fixed.inset-y-0.left-0[data-state="open"],
+                [data-vaul-drawer-direction="left"][data-state="open"]
+            ) ul:has(> li:nth-child(4) > a[href]) > li {
+                min-width: 0 !important;
+                width: 100% !important;
+                min-height: 40px !important;
+                margin: 0 !important;
+            }
+            :is(
+                [role="dialog"].fixed.inset-y-0.left-0[data-state="open"],
+                aside.fixed.inset-y-0.left-0[data-state="open"],
+                [data-vaul-drawer-direction="left"][data-state="open"]
+            ) :is(nav, div.flex.flex-col):has(> a[href]:nth-child(4)) > a[href],
+            :is(
+                [role="dialog"].fixed.inset-y-0.left-0[data-state="open"],
+                aside.fixed.inset-y-0.left-0[data-state="open"],
+                [data-vaul-drawer-direction="left"][data-state="open"]
+            ) ul:has(> li:nth-child(4) > a[href]) > li > a[href] {
+                display: flex !important;
+                align-items: center !important;
+                justify-content: center !important;
+                gap: 6px !important;
+                box-sizing: border-box !important;
+                width: 100% !important;
+                min-width: 0 !important;
+                min-height: 40px !important;
+                height: 100% !important;
+                margin: 0 !important;
+                padding: 8px !important;
+                text-align: center !important;
+                white-space: normal !important;
+                line-height: 1.3 !important;
             }
         }
 
