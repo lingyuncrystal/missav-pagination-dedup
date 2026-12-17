@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.21
+// @version      4.0.31-dev.22
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，隐藏视频封面右上角收藏加号，其他译文保留页面原字号；演员跨页翻译独立执行、缓存立即写回，相同请求自动去重。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -2112,7 +2112,7 @@
             '</div>' +
             '<button id="mve-getav-verify" style="width:100%;margin-top:8px;' + ghostBtn + '">打开 GetAV 验证页</button>' +
             '<div style="display:flex;gap:8px;margin-top:8px">' +
-            '<input id="mve-actor-slug" placeholder="演员 slug（留空=当前页）" style="flex:1;min-width:0;padding:6px 8px;border-radius:6px;border:1px solid #3a4256;background:#1a1f2b;color:#d7dfef;font-size:12px">' +
+            '<input id="mve-actor-slug" placeholder="演员 slug 如 honjo-bell（留空=当前页）" style="flex:1;min-width:0;padding:6px 8px;border-radius:6px;border:1px solid #3a4256;background:#1a1f2b;color:#d7dfef;font-size:12px">' +
             '<button id="mve-actor-check" style="' + ghostBtn + '">演员译名自检</button>' +
             '</div>' +
             '<div style="margin-top:4px;font-size:11px;color:#8b93a5">自检会真实请求 123AV 日文页与 GetAV，逐项显示 HTTP 状态，判断 Alook 上 GetAV 跨站查询是否走通</div>' +
@@ -2330,12 +2330,18 @@
             : ('✗ ' + ((r.err && r.err.message) || r.err || '失败') + ' · ' + r.ms + 'ms');
         const errText = (e) => (e && e.message) || String(e || '');
 
-        // 目标 slug：输入框优先；留空则从当前页自动探测（演员专页 / 详情 chip）
-        let slug = (panel.querySelector('#mve-actor-slug').value || '').trim().toLowerCase();
+        // 目标 slug：输入框优先；留空则从当前页自动探测（演员专页 / 详情 chip）。
+        // 123AV 的 slug 是连字符格式（honjo-bell），但手输显示名常带空格（Honjo Bell）
+        // 或下划线；直接拼进 URL 会变成 /honjo%20bell → 404，导致自检误判为「整条链不通」。
+        // 统一规范化：小写、空白/下划线转连字符，兼容手输显示名。
+        const normalizeSlug = (s) => String(s || '').trim().toLowerCase()
+            .replace(/[\s_]+/g, '-').replace(/^-+|-+$/g, '');
+        const rawInput = (panel.querySelector('#mve-actor-slug').value || '').trim();
+        let slug = normalizeSlug(rawInput);
         if (!slug) {
             try {
                 if (document.querySelector('h1.ahero__name')) {
-                    slug = location.pathname.split('/').filter(Boolean).pop().toLowerCase();
+                    slug = normalizeSlug(location.pathname.split('/').filter(Boolean).pop());
                 }
             } catch (e) { /* ignore */ }
         }
@@ -2344,7 +2350,7 @@
                 const chip = document.querySelector('.watch__info-row dd.chips a.chip[href]');
                 const href = chip ? (chip.getAttribute('href') || '') : '';
                 if (chip && /\/(?:actresses?|actors?|stars?)\//i.test(href)) {
-                    slug = href.split('/').filter(Boolean).pop().toLowerCase();
+                    slug = normalizeSlug(href.split('/').filter(Boolean).pop());
                 }
             } catch (e) { /* ignore */ }
         }
@@ -2354,6 +2360,9 @@
         add('=== 123AV 演员译名 GetAV 链路自检 ===');
         add('脚本版本：' + ver + '（站点：' + SITE + '）');
         add('目标演员 slug：' + slug);
+        if (rawInput && normalizeSlug(rawInput) !== rawInput.toLowerCase()) {
+            add('  提示：已把输入的「' + rawInput + '」规范化为连字符 slug（123AV 用 honjo-bell 这类格式）');
+        }
         add('GM_xmlhttpRequest：' + (typeof GM_xmlhttpRequest === 'function' ? '✓ 存在' : '✗ 不存在 → GetAV 跨站查询无法工作'));
         add('');
 

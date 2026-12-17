@@ -630,5 +630,7 @@ assert(/GetAV 跨站查询走通/.test(diagSnippet) && /GetAV 跨站查询未走
 assert(/status >= 200 && status < 500|status >= 200 && x\.r\.v\.status < 500/.test(diagSnippet),
     '自检把 404 未收录判定为已走通（请求已到达 GetAV）');
 assert(!/saveNameCache\(|nameCache\s*=/.test(diagSnippet), '自检只读不写 nameCache，不污染用户缓存');
+assert(/replace\(\/\[\\s_\]\+\/g, '-'\)/.test(diagSnippet),
+    '自检把手输 slug 的空格/下划线规范化为连字符，避免 honjo bell 拼成 404');
 
 console.log('123AV 我的女演员、目录、页脚、演员专页译名、原字号保留、JavDB 映射表、括号名兜底、缓存清除与 GetAV 链路自检单测全部通过');
