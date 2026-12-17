@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.3.2
+// @version      4.3.3
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，隐藏视频封面右上角收藏加号，其他译文保留页面原字号；演员跨页翻译独立执行、缓存立即写回，相同请求自动去重。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -680,6 +680,244 @@
     }
 
     /* ================================================================
+     * 模块四-d getav-long-preview：GetAV 封面改用 MissAV MP4 预览
+     * 只有用户触发原短预览的 play 事件后才换源，不请求接口、不加载 hls.js。
+     * MissAV 的预览地址由番号与版本 slug 组成：无码卡优先 uncensored-leak，
+     * 字幕卡优先 chinese-subtitle；某个版本不存在时依次尝试下一地址，全部
+     * 失败则恢复原 MP4。保留 loop，不在 60 秒截停。
+     * ================================================================ */
+
+    const getavLongPreviewStates = new WeakMap();
+    let getavLongPreviewInstalled = false;
+
+    function normalizeGetavLongPreviewCode(value) {
+        const text = baseCodeFromSlug(String(value || '').toLowerCase());
+        const match = text.match(/[a-z]{1,12}[-_\s]?\d{1,7}/i);
+        return match ? match[0].replace(/[^a-z0-9]/g, '') : '';
+    }
+
+    function validMissavPreviewUrl(value) {
+        try {
+            const url = new URL(String(value || ''));
+            if (url.protocol !== 'https:' || url.hostname !== 'd.surrit.com' || url.username || url.password) return null;
+            if (!/^\/[a-z0-9-]+\/preview\.mp4$/i.test(url.pathname)) return null;
+            return url.href;
+        } catch {
+            return null;
+        }
+    }
+
+    function findGetavLongPreviewSlug(video) {
+        let node = video;
+        for (let depth = 0; node && depth < 8 && node !== document.body; depth++) {
+            const link = (typeof node.matches === 'function' && node.matches('a[href*="/videos/"]'))
+                ? node : (typeof node.querySelector === 'function' ? node.querySelector('a[href*="/videos/"]') : null);
+            const slug = link && slugFromHref(link.href || link.getAttribute('href'));
+            if (slug && normalizeGetavLongPreviewCode(slug)) return slug;
+            node = node.parentElement;
+        }
+        return null;
+    }
+
+    function buildMissavPreviewUrls(video, slug) {
+        // 卡片上的「无码 / 字幕」决定首选 MissAV 版本，避免先请求一个必然不存在的地址。
+        let text = '';
+        let node = video;
+        for (let depth = 0; node && depth < 8 && node !== document.body; depth++) {
+            if (node.textContent) text = node.textContent;
+            if (text && typeof node.querySelector === 'function' && node.querySelector('a[href*="/videos/"]')) break;
+            node = node.parentElement;
+        }
+        const uncensored = /无码|無碼|uncensored/i.test(text);
+        const subtitle = /字幕|chinese/i.test(text);
+        const suffixes = uncensored ? ['-uncensored-leak', '-chinese-subtitle', '']
+            : subtitle ? ['-chinese-subtitle', '', '-uncensored-leak']
+            : ['', '-uncensored-leak', '-chinese-subtitle'];
+        return suffixes.map((suffix) => validMissavPreviewUrl(
+            'https://d.surrit.com/' + slug + suffix + '/preview.mp4'
+        )).filter(Boolean);
+    }
+
+    function getavLongPreviewState(video) {
+        let state = getavLongPreviewStates.get(video);
+        if (!state) {
+            state = {
+                originalSrc: (typeof video.getAttribute === 'function' && video.getAttribute('src')) || video.currentSrc || video.src,
+                originalLoop: video.loop,
+                mode: 'original',
+                token: 0,
+                wantPlay: false,
+                failed: false,
+                ready: false,
+                candidates: [],
+                candidateIndex: 0,
+                attachTimer: null,
+                ignorePauseEvent: false,
+                restoring: false,
+            };
+            getavLongPreviewStates.set(video, state);
+        }
+        return state;
+    }
+
+    function clearGetavLongPreviewTimer(state) {
+        if (state.attachTimer) clearTimeout(state.attachTimer);
+        state.attachTimer = null;
+    }
+
+    function pauseGetavLongPreviewVideo(video, state) {
+        if (typeof video.pause !== 'function') return;
+        state.ignorePauseEvent = !video.paused;
+        video.pause();
+    }
+
+    function restoreGetavOriginalPreview(video, state, resume, failed = true) {
+        if (!state || state.restoring) return;
+        state.restoring = true;
+        state.token++;
+        state.wantPlay = !!resume;
+        state.ready = false;
+        state.failed = failed;
+        state.mode = 'original';
+        clearGetavLongPreviewTimer(state);
+        pauseGetavLongPreviewVideo(video, state);
+        video.loop = state.originalLoop;
+        if (state.originalSrc) video.src = state.originalSrc;
+        if (typeof video.load === 'function') {
+            try { video.load(); } catch (e) {}
+        }
+        state.restoring = false;
+        if (resume && video.isConnected !== false && typeof video.play === 'function') {
+            // failed=true 时 play 捕获监听直接放行，避免回退后再次进入增强流程。
+            try {
+                const playing = video.play();
+                if (playing && typeof playing.catch === 'function') playing.catch(() => {});
+            } catch (e) {}
+        }
+    }
+
+    function currentGetavLongPreviewRequest(video, state, token) {
+        return getavLongPreviewStates.get(video) === state && state.token === token &&
+            state.wantPlay && video.isConnected !== false && config.getavLongPreview && !isGetavVideoDetailPage();
+    }
+
+    function stopOtherGetavLongPreviews(current) {
+        document.querySelectorAll('video').forEach((other) => {
+            if (other === current) return;
+            const state = getavLongPreviewStates.get(other);
+            if (!state || (!state.wantPlay && other.paused)) return;
+            state.wantPlay = false;
+            pauseGetavLongPreviewVideo(other, state);
+        });
+    }
+
+    function playGetavExternalPreview(video, state, token) {
+        if (!currentGetavLongPreviewRequest(video, state, token) || typeof video.play !== 'function') return;
+        try {
+            const playing = video.play();
+            if (playing && typeof playing.catch === 'function') {
+                playing.catch(() => {
+                    if (currentGetavLongPreviewRequest(video, state, token)) {
+                        restoreGetavOriginalPreview(video, state, true, true);
+                    }
+                });
+            }
+        } catch (e) {
+            if (currentGetavLongPreviewRequest(video, state, token)) restoreGetavOriginalPreview(video, state, true, true);
+        }
+    }
+
+    function attachMissavMp4Preview(video, state, token) {
+        const url = state.candidates[state.candidateIndex];
+        if (!url) {
+            restoreGetavOriginalPreview(video, state, state.wantPlay, true);
+            return;
+        }
+        state.mode = 'external';
+        state.ready = false;
+        clearGetavLongPreviewTimer(state);
+        // 保留原站的循环行为；用户只要求替换预览片源，不增加播放时长限制。
+        video.loop = state.originalLoop;
+        video.src = url;
+        if (typeof video.load === 'function') video.load();
+        state.attachTimer = setTimeout(() => {
+            if (currentGetavLongPreviewRequest(video, state, token) && !state.ready) {
+                failGetavExternalPreview(video, state, token);
+            }
+        }, 15000);
+        playGetavExternalPreview(video, state, token);
+    }
+
+    function failGetavExternalPreview(video, state, token) {
+        if (getavLongPreviewStates.get(video) !== state || state.token !== token || state.restoring) return;
+        clearGetavLongPreviewTimer(state);
+        if (state.wantPlay && state.candidateIndex + 1 < state.candidates.length) {
+            state.candidateIndex++;
+            attachMissavMp4Preview(video, state, token);
+            return;
+        }
+        restoreGetavOriginalPreview(video, state, state.wantPlay, true);
+    }
+
+    function onGetavLongPreviewPlay(event) {
+        const video = event.target;
+        if (!config.getavLongPreview || SITE !== 'getav' || isGetavVideoDetailPage()) return;
+        if (!video || video.tagName !== 'VIDEO') return;
+        let state = getavLongPreviewStates.get(video);
+        if (!state && !isPreviewVideo(video)) return;
+        state = state || getavLongPreviewState(video);
+        state.wantPlay = true;
+        stopOtherGetavLongPreviews(video);
+        if (state.mode === 'external' || state.failed) return;
+        const slug = findGetavLongPreviewSlug(video);
+        const candidates = slug ? buildMissavPreviewUrls(video, slug) : [];
+        if (!slug || !state.originalSrc || !candidates.length) {
+            state.failed = true;
+            return;
+        }
+        state.slug = slug;
+        state.candidates = candidates;
+        state.candidateIndex = 0;
+        const token = ++state.token;
+        pauseGetavLongPreviewVideo(video, state);
+        attachMissavMp4Preview(video, state, token);
+    }
+
+    function onGetavLongPreviewPause(event) {
+        const state = getavLongPreviewStates.get(event.target);
+        if (!state || state.restoring) return;
+        if (state.ignorePauseEvent) {
+            state.ignorePauseEvent = false;
+            return;
+        }
+        state.wantPlay = false;
+    }
+
+    function onGetavLongPreviewPlaying(event) {
+        const state = getavLongPreviewStates.get(event.target);
+        if (!state || state.mode !== 'external') return;
+        state.ready = true;
+        clearGetavLongPreviewTimer(state);
+        stopOtherGetavLongPreviews(event.target);
+    }
+
+    function onGetavLongPreviewError(event) {
+        const video = event.target;
+        const state = getavLongPreviewStates.get(video);
+        if (!state || state.mode !== 'external' || state.restoring) return;
+        failGetavExternalPreview(video, state, state.token);
+    }
+
+    function initGetavLongPreview() {
+        if (getavLongPreviewInstalled || !config.getavLongPreview) return;
+        getavLongPreviewInstalled = true;
+        document.addEventListener('play', onGetavLongPreviewPlay, true);
+        document.addEventListener('pause', onGetavLongPreviewPause, true);
+        document.addEventListener('playing', onGetavLongPreviewPlaying, true);
+        document.addEventListener('error', onGetavLongPreviewError, true);
+    }
+
+    /* ================================================================
      * 模块五 titles：标题修正（中文标题链：缓存 → GetAV → Manko → 大模型）
      * 大模型服务商预设见 PROVIDERS：选中即自动填好地址与默认模型，
      * 用户只需粘贴 Key；「自定义」保留手填入口（OpenAI 兼容接口）。
@@ -712,6 +950,7 @@
         gridEnabled: true, // 片单网格化总开关（保存后刷新页面生效）
         previewExclusive: true, // 预览独占：新预览播放时自动暂停上一个（保存后刷新页面生效）
         getavNoAutoplay: true, // GetAV 视频详情：禁止自动播放，用户主动播放后不再拦截
+        getavLongPreview: true, // GetAV 列表：用户触发预览后直接改用 MissAV 同版本 MP4
         noPreviewAutoplay: true, // 123AV 列表：禁止预览视频自动播放，用户主动点按仍可预览
     };
 
@@ -2228,6 +2467,7 @@
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-grid" type="checkbox"> 启用片单网格化（刷新生效）</label>' +
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-preview" type="checkbox"> 预览独占：同时只播放一个预览视频（刷新生效）</label>' +
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-getav-no-autoplay" type="checkbox"> 禁止视频详情自动播放（手动点击仍可播放）</label>' +
+            '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-getav-long-preview" type="checkbox"> GetAV 封面改用 MissAV MP4 预览（失败恢复原预览，刷新生效）</label>' +
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-no-preview-autoplay" type="checkbox"> 禁止列表预览自动播放（123AV，手动点按仍可预览）</label>' +
             '</div>' +
             '</details>' +
@@ -2273,8 +2513,10 @@
             });
         }
         if (SITE !== 'getav') {
-            const label = panel.querySelector('#mve-getav-no-autoplay').closest('label');
-            if (label) label.style.display = 'none';
+            ['#mve-getav-no-autoplay', '#mve-getav-long-preview'].forEach((sel) => {
+                const label = panel.querySelector(sel).closest('label');
+                if (label) label.style.display = 'none';
+            });
         } else {
             const verify = panel.querySelector('#mve-getav-verify');
             if (verify) verify.style.display = 'none';
@@ -2308,6 +2550,7 @@
                 gridEnabled: panel.querySelector('#mve-grid').checked,
                 previewExclusive: panel.querySelector('#mve-preview').checked,
                 getavNoAutoplay: panel.querySelector('#mve-getav-no-autoplay').checked,
+                getavLongPreview: panel.querySelector('#mve-getav-long-preview').checked,
                 noPreviewAutoplay: panel.querySelector('#mve-no-preview-autoplay').checked,
                 showButton: panel.querySelector('#mve-showbtn').checked,
             };
@@ -2691,6 +2934,7 @@
             panel.querySelector('#mve-grid').checked = config.gridEnabled;
             panel.querySelector('#mve-preview').checked = config.previewExclusive;
             panel.querySelector('#mve-getav-no-autoplay').checked = config.getavNoAutoplay;
+            panel.querySelector('#mve-getav-long-preview').checked = config.getavLongPreview;
             panel.querySelector('#mve-no-preview-autoplay').checked = config.noPreviewAutoplay;
             panel.querySelector('#mve-showbtn').checked = config.showButton;
             if (lastError) msg('上次出错：' + lastError);
@@ -2973,6 +3217,96 @@
         @media (hover: none), (pointer: coarse) {
             li.relative.group > button.absolute.opacity-0 {
                 opacity: 1 !important;
+            }
+        }
+
+        /* ============ 手机端左侧抽屉：菜单项自适应多列 ============
+         * 当前 GetAV 侧栏是 start-0 且没有 data-state；保留旧 left-0/open 与 Vaul 兼容。
+         * 分组至少有 4 个直接链接（或 4 个含链接的 li）才改网格，避免误伤账户区。
+         * 纯 CSS 随抽屉状态自动生效，不搬动 React 管理的节点，也不绑定点击事件。 */
+        @media (max-width: 767px) {
+            :is(
+                [role="dialog"].fixed.inset-y-0.start-0,
+                [role="dialog"].fixed.inset-y-0.left-0[data-state="open"],
+                aside.fixed.inset-y-0.left-0[data-state="open"],
+                [data-vaul-drawer-direction="left"][data-state="open"]
+            ) :is(nav, div.flex.flex-col, ul):has(> a[href]:nth-child(4)),
+            :is(
+                [role="dialog"].fixed.inset-y-0.start-0,
+                [role="dialog"].fixed.inset-y-0.left-0[data-state="open"],
+                aside.fixed.inset-y-0.left-0[data-state="open"],
+                [data-vaul-drawer-direction="left"][data-state="open"]
+            ) ul:has(> li:nth-child(4) > a[href]) {
+                display: grid !important;
+                grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)) !important;
+                gap: 6px !important;
+                width: 100% !important;
+            }
+            :is(
+                [role="dialog"].fixed.inset-y-0.start-0,
+                [role="dialog"].fixed.inset-y-0.left-0[data-state="open"],
+                aside.fixed.inset-y-0.left-0[data-state="open"],
+                [data-vaul-drawer-direction="left"][data-state="open"]
+            ) :is(nav, div.flex.flex-col, ul):has(> a[href]:nth-child(4)) > a[href],
+            :is(
+                [role="dialog"].fixed.inset-y-0.start-0,
+                [role="dialog"].fixed.inset-y-0.left-0[data-state="open"],
+                aside.fixed.inset-y-0.left-0[data-state="open"],
+                [data-vaul-drawer-direction="left"][data-state="open"]
+            ) ul:has(> li:nth-child(4) > a[href]) > li {
+                min-width: 0 !important;
+                width: 100% !important;
+                min-height: 40px !important;
+                margin: 0 !important;
+            }
+            :is(
+                [role="dialog"].fixed.inset-y-0.start-0,
+                [role="dialog"].fixed.inset-y-0.left-0[data-state="open"],
+                aside.fixed.inset-y-0.left-0[data-state="open"],
+                [data-vaul-drawer-direction="left"][data-state="open"]
+            ) :is(nav, div.flex.flex-col):has(> a[href]:nth-child(4)) > a[href],
+            :is(
+                [role="dialog"].fixed.inset-y-0.start-0,
+                [role="dialog"].fixed.inset-y-0.left-0[data-state="open"],
+                aside.fixed.inset-y-0.left-0[data-state="open"],
+                [data-vaul-drawer-direction="left"][data-state="open"]
+            ) ul:has(> li:nth-child(4) > a[href]) > li > a[href] {
+                display: flex !important;
+                align-items: center !important;
+                justify-content: center !important;
+                gap: 6px !important;
+                box-sizing: border-box !important;
+                width: 100% !important;
+                min-width: 0 !important;
+                min-height: 40px !important;
+                height: 100% !important;
+                margin: 0 !important;
+                padding: 8px !important;
+                text-align: center !important;
+                white-space: normal !important;
+                line-height: 1.3 !important;
+            }
+            /* 资料库 / 游戏中心不在多列分组内，会被上方通用 a[title] 的
+             * display:block 覆盖原站 flex，导致 SVG 与文字上下排列。
+             * 单独恢复为账户按钮同款横向布局，不改变其他菜单项。 */
+            :is(
+                [role="dialog"].fixed.inset-y-0.start-0,
+                [role="dialog"].fixed.inset-y-0.left-0[data-state="open"],
+                aside.fixed.inset-y-0.left-0[data-state="open"],
+                [data-vaul-drawer-direction="left"][data-state="open"]
+            ) :is(a[href$="/library"], a[href$="/games"]) {
+                display: flex !important;
+                flex-direction: row !important;
+                flex-wrap: nowrap !important;
+                align-items: center !important;
+                justify-content: flex-start !important;
+                gap: 12px !important;
+                width: 100% !important;
+                min-height: 40px !important;
+                height: auto !important;
+                padding: 8px 12px !important;
+                text-align: start !important;
+                white-space: nowrap !important;
             }
         }
 
@@ -5669,6 +6003,7 @@
 
     // 此入口不依赖 body，也不写 DOM；必须在播放器开始加载前安装。
     if (SITE === 'getav') safe('getav-no-autoplay', initGetavNoAutoplay);
+    if (SITE === 'getav') safe('getav-long-preview', initGetavLongPreview);
     if (SITE === '123av') safe('123av-preview-guard', init123avPreviewGuard);
 
     if (document.readyState === 'loading') {

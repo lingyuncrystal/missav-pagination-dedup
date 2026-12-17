@@ -1,0 +1,181 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const source = fs.readFileSync(path.join(root, 'missav-enhancer.user.js'), 'utf8');
+
+function assert(condition, message) {
+    if (!condition) throw new Error(message);
+    console.log('ok', message);
+}
+
+assert(/getavLongPreview:\s*true/.test(source), 'GetAV MissAV 预览默认开启');
+assert(source.includes('id="mve-getav-long-preview"'), '设置面板保留预览开关');
+assert(source.includes('GetAV 封面改用 MissAV MP4 预览'), '设置文案不再承诺 60 秒长预览');
+assert(source.includes("safe('getav-long-preview', initGetavLongPreview)"), '预览在 DOM 就绪前安装监听');
+
+const start = source.indexOf('    const getavLongPreviewStates = new WeakMap();');
+const end = source.indexOf('    /* ================================================================\n     * 模块五 titles', start);
+if (start < 0 || end < 0) throw new Error('无法提取 GetAV MissAV 预览模块');
+const snippet = source.slice(start, end);
+assert(!snippet.includes('fetchMankoApi') && !snippet.includes('fetch('), '换源不依赖 Manko 或其他接口');
+assert(!snippet.includes('Hls') && !snippet.includes('hls.js'), 'MP4 预览不再加载 hls.js');
+assert(!snippet.includes('GETAV_LONG_PREVIEW_SECONDS') && !snippet.includes('timeupdate'), '不在 60 秒截停预览');
+
+function createHarness() {
+    const listeners = {};
+    const videos = [];
+    const document = {
+        body: {},
+        addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+        querySelectorAll(selector) { return selector === 'video' ? videos : []; },
+        createElement() { throw new Error('MP4 模式不应创建脚本或媒体元素'); },
+    };
+    class FakeVideo {
+        constructor(slug = 'mida-902', text = '无码字幕 ' + slug.toUpperCase()) {
+            this.tagName = 'VIDEO';
+            this.src = 'https://static.worldstatic.com/sprites/videos/' + slug.toUpperCase() + '_preview.mp4';
+            this.currentSrc = this.src;
+            this.loop = true;
+            this.paused = true;
+            this.currentTime = 0;
+            this.isConnected = true;
+            this.pauseCalls = 0;
+            this.playCalls = 0;
+            this.loadCalls = 0;
+            const link = { href: '/zh/videos/' + slug, getAttribute() { return this.href; } };
+            const card = {
+                parentElement: document.body,
+                textContent: text,
+                matches() { return false; },
+                querySelector(selector) { return selector.includes('/videos/') ? link : null; },
+            };
+            this.parentElement = card;
+            this.textContent = '';
+            videos.push(this);
+        }
+        getAttribute(name) { return name === 'src' ? this.src : null; }
+        matches() { return false; }
+        querySelector() { return null; }
+        pause() {
+            this.pauseCalls++;
+            this.paused = true;
+            emit('pause', { target: this });
+        }
+        play() {
+            this.playCalls++;
+            this.paused = false;
+            emit('play', { target: this });
+            return Promise.resolve();
+        }
+        load() { this.loadCalls++; }
+    }
+    const config = { getavLongPreview: true };
+    const location = { pathname: '/zh', origin: 'https://getav.net' };
+    const emit = (type, event) => (listeners[type] || []).slice().forEach((fn) => fn(event));
+    const factory = new Function(
+        'SITE', 'location', 'config', 'document', 'HTMLVideoElement',
+        `function baseCodeFromSlug(raw) { return String(raw || '').replace(/-(chinese-subtitle|english-subtitle|uncensored-leaked|uncensored-leak|uncensored)$/i, ''); }
+         function slugFromHref(href) { const parts = new URL(href, location.origin).pathname.split('/').filter(Boolean); return baseCodeFromSlug((parts[parts.length - 1] || '').toLowerCase()); }
+         function isGetavVideoDetailPage() { return /\\/videos\\//.test(location.pathname); }
+         function isPreviewVideo(v) { return v instanceof HTMLVideoElement && (v.loop || /preview/i.test(v.currentSrc || v.src || '')); }
+         ${snippet};
+         return { initGetavLongPreview, buildMissavPreviewUrls, validMissavPreviewUrl,
+             getState: (video) => getavLongPreviewStates.get(video) };`
+    );
+    const api = factory('getav', location, config, document, FakeVideo);
+    api.initGetavLongPreview();
+    return { api, videos, config, location, FakeVideo, emit };
+}
+
+// 只接受用户指定的 d.surrit.com MP4 形式
+{
+    const h = createHarness();
+    const example = 'https://d.surrit.com/mide-646-uncensored-leak/preview.mp4';
+    assert(h.api.validMissavPreviewUrl(example) === example, '接受用户给出的 MissAV MP4 地址形式');
+    for (const bad of [
+        'http://d.surrit.com/mide-646-uncensored-leak/preview.mp4',
+        'https://c.surrit.com/mide-646-uncensored-leak/preview.mp4',
+        'https://d.surrit.com/mide-646-uncensored-leak/video.m3u8',
+        'https://d.surrit.com.evil.test/mide-646/preview.mp4',
+    ]) assert(h.api.validMissavPreviewUrl(bad) === null, '拒绝不合规地址 ' + bad);
+}
+
+// 按卡片版本生成候选顺序
+{
+    const h = createHarness();
+    const uncensored = new h.FakeVideo('mida-902', '无码字幕 MIDA-902');
+    const subtitle = new h.FakeVideo('mide-646', '中文字幕 MIDE-646');
+    const regular = new h.FakeVideo('abc-123', 'ABC-123');
+    assert(h.api.buildMissavPreviewUrls(uncensored, 'mida-902')[0] ===
+        'https://d.surrit.com/mida-902-uncensored-leak/preview.mp4', '无码卡优先 uncensored-leak');
+    assert(h.api.buildMissavPreviewUrls(subtitle, 'mide-646')[0] ===
+        'https://d.surrit.com/mide-646-chinese-subtitle/preview.mp4', '字幕卡优先 chinese-subtitle');
+    assert(h.api.buildMissavPreviewUrls(regular, 'abc-123')[0] ===
+        'https://d.surrit.com/abc-123/preview.mp4', '普通卡优先原始番号');
+}
+
+// play 后立即同步换成 MP4，保留 loop，不查询也不限制 60 秒
+{
+    const h = createHarness();
+    const video = new h.FakeVideo();
+    video.play();
+    const state = h.api.getState(video);
+    assert(video.src === 'https://d.surrit.com/mida-902-uncensored-leak/preview.mp4', '无码封面立即换成对应 MissAV MP4');
+    assert(state.mode === 'external' && video.loop && !video.paused, '保留原站 loop 并继续播放');
+    const loads = video.loadCalls;
+    video.play();
+    assert(video.loadCalls === loads && state.candidateIndex === 0, '重复 play 不重复换源');
+    h.emit('playing', { target: video });
+    video.currentTime = 61;
+    h.emit('timeupdate', { target: video });
+    assert(!video.paused && video.currentTime === 61 && state.mode === 'external', '超过 60 秒也不会被脚本截停');
+    video.pause();
+}
+
+// 某个 MissAV 版本不存在时顺序尝试，全部失败恢复原 MP4
+{
+    const h = createHarness();
+    const video = new h.FakeVideo();
+    video.play();
+    const state = h.api.getState(video);
+    h.emit('error', { target: video });
+    assert(state.candidateIndex === 1 && video.src.includes('-chinese-subtitle/preview.mp4'), '无码地址失败后尝试字幕版');
+    h.emit('error', { target: video });
+    assert(state.candidateIndex === 2 && video.src === 'https://d.surrit.com/mida-902/preview.mp4', '字幕地址失败后尝试原始番号');
+    h.emit('error', { target: video });
+    assert(state.failed && state.mode === 'original' && video.src.includes('static.worldstatic.com'), '全部版本失败后恢复原 MP4');
+    assert(video.loop && !video.paused, '恢复原预览的 loop 和播放状态');
+    video.pause();
+}
+
+// 外部预览暂停后继续播放，不重置片源
+{
+    const h = createHarness();
+    const video = new h.FakeVideo();
+    video.play();
+    h.emit('playing', { target: video });
+    video.pause();
+    const src = video.src;
+    const state = h.api.getState(video);
+    video.play();
+    assert(video.src === src && state.mode === 'external' && !video.paused, '暂停后恢复同一 MissAV 预览');
+    video.pause();
+}
+
+// 新预览开播会暂停旧预览
+{
+    const h = createHarness();
+    const first = new h.FakeVideo('mida-902');
+    const second = new h.FakeVideo('mida-902');
+    first.play();
+    h.emit('playing', { target: first });
+    second.play();
+    assert(first.paused && !h.api.getState(first).wantPlay, '新视频开播后旧视频暂停');
+    assert(!second.paused && second.src.includes('d.surrit.com'), '只保留当前 MissAV 预览播放');
+    h.emit('playing', { target: second });
+    second.pause();
+}
+
+console.log('GetAV MissAV MP4 预览夹具全部通过');

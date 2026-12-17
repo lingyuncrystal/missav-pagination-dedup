@@ -65,7 +65,7 @@ MissAV 列表页码翻页时，服务端常在页边界返回与之前页面重�
 
 ## 功能六：GetAV 界面增强
 
-原「GetAV 视频标题完整显示」脚本并入：列表标题解除两行截断、完整显示，「我的订阅」页改为三列网格卡片（窄屏两列），并用 title 属性补全被截断的文字。订阅页系列卡片改按 `/series/<id>` 读取中文标题与 `og:image` 封面，系列名与封面不再缺半张；演员作品分页（`/stars/<id>?page=N`）返回时校验并恢复对应页码的内容；触摸设备上的收藏列表编辑按钮也能正常显示。GetAV 本站的中文标题（精校）自动入缓存，供 MissAV / Jable 同番号影片复用。
+原「GetAV 视频标题完整显示」脚本并入：列表标题解除两行截断、完整显示，「我的订阅」页改为三列网格卡片（窄屏两列），并用 title 属性补全被截断的文字。订阅页系列卡片改按 `/series/<id>` 读取中文标题与 `og:image` 封面，系列名与封面不再缺半张；演员作品分页（`/stars/<id>?page=N`）返回时校验并恢复对应页码的内容；触摸设备上的收藏列表编辑按钮也能正常显示。手机端已展开的左侧菜单中，至少含 4 个链接的导航分组会按可用宽度自动排成多列，减少逐项独占一行造成的空白，保留 40px 最小触摸高度与原站交互；「资料库、游戏中心」的图标与文字保持同一行并左对齐，与「我的订阅、收藏」等账户按钮一致。封面短预览在用户主动触发后直接切换为 MissAV 同番号、同版本的 `preview.mp4`：无码卡优先 `-uncensored-leak`，字幕卡优先 `-chinese-subtitle`，地址不存在时依次尝试其他版本并回退原短片；不请求 Manko、不加载 hls.js，也不限制 60 秒。GetAV 本站的中文标题（精校）自动入缓存，供 MissAV / Jable 同番号影片复用。
 
 > GetAV 已改用 React（Next.js）渲染：脚本会等页面水合（hydration）完成后再改 DOM/文本，避免 React 判定「服务端 HTML 与客户端不一致」而整棵重建（表现为按钮消失、设置菜单点了没反应）。站内客户端路由跳转（如从首页点进订阅页）同样会生效，无需刷新。
 
@@ -139,12 +139,13 @@ https://www.123av.me/cn  https://www.123av.me/cn/*
 | preview | 预览独占与 123AV 列表预览拦截：`play` 事件不冒泡，在 document 捕获阶段监听；新预览开播时暂停其余预览，并把旧卡片 id 从 Alpine `holdPreviews` 状态数组移除以还原封面（识别特征：`loop` 循环或 preview.mp4 源），不碰详情页主播放器。123AV 无手势预览还会移除 `controls`、调用 Alpine `preview()` 的 `stop()` 并隐藏视频，避免封面残留播放按钮；触摸端截断 `touchstart`，仅 `touchend` 轻点（< 12px、< 700ms）才手动 `start()` |
 | titles | 标题修正：隐藏 iframe 抓 `/ja/` 页面（站点有 Cloudflare 人机验证，fetch/XHR 拿不到未缓存页面，iframe 让浏览器自己完成验证）；大模型重译兼容 OpenAI 格式 `/chat/completions`（404 时自动发现可用模型），每批 ≤20 条，`response_format` 不支持时自动降级。Jable 走独立流程：按假名/汉字判定标题语言，中文加「字幕」徽章、日文记缓存后走同一套大模型翻译，中文原文不入缓存避免污染多站共用缓存 |
 | settings-ui | 浮动按钮 + 设置面板；大模型服务预设（`PROVIDERS`）下拉选择自动填地址/模型，旧配置按 baseUrl 反推归类；`GM_setValue` 持久缓存 slug → 日文/中文标题；Jable 上自动隐藏 MissAV 专属开关；MissAV Plus 重渲染标题时由 MutationObserver 防抖回写 |
-| getav-ui | GetAV 界面增强（原独立脚本并入）：解除标题截断、title 属性补全、列表页标题放大、订阅页三列网格；独立 MutationObserver 增量扫描新增节点 |
+| getav-ui | GetAV 界面增强（原独立脚本并入）：解除标题截断、title 属性补全、订阅页三列网格；手机端已展开左侧抽屉的链接分组使用自适应多列布局；独立 MutationObserver 增量扫描新增节点 |
+| getav-long-preview | GetAV 非详情页在用户触发短预览后直接按番号和卡片版本生成 `https://d.surrit.com/<番号>-<版本>/preview.mp4`；无码优先 `uncensored-leak`、字幕优先 `chinese-subtitle`，媒体错误依次尝试下一版本，全部失败恢复原 MP4；保留原站 loop，无 60 秒限制，不请求接口或加载 hls.js，WeakMap 管理多视频状态 |
 | 123av | 仅 `/cn` 启用标题修正与完整显示 + 详情影片介绍 Tab + 演员中文名 +「我的系列」收藏卡片页（头像菜单入口，复用 `/me/following?type=series` 数据与关注事件，支持搜索/排序），制作商保持原文，译文保留原字号：采集 `.card__link` / `.featured__link` / `h1.watch__title`，番号剥 `-Uncensored-Leaked` 后缀复用跨站缓存；只把 `/ja` 原文记为 ja，站点机翻不入中文缓存；缺 Key 时只走免费源，填了 Key 才按真实路径抓 `/ja` 页做大模型兜底；详情 Tab 复用 netflav + 7mmtv 取数；详情演员优先走 GetAV 影片级女演员顺序映射，数量不一致拒绝错配，其他页面取到日文原名后先查 JavDB 映射表（`jp` 字段精确匹配、keyword 人工别名补充，340KB 索引缓存 7 天、失败静默降级）再走 GetAV 精确链；独立 nameCache 记录命中/明确未命中（网络异常不写负缓存）；演员专页 `h1.ahero__name`、目录页 `a.actress__name` 与页脚导航合并批处理译名（并发上限 3，逐项写回 + 新增节点排队 + 单项失败有界重试），目录/收藏观察器持续处理后续分页；卡片/轮播/侧栏标题采用 GetAV 同款响应式 13/16/15px + 1.4 行高；CSS 隐藏 `.card__poster` / `.featured__poster` 内 `button.card__save`，保留原节点和事件 |
 
 ## 版本
 
-当前版本：**4.3.2**（正式版），详见 [CHANGELOG](./CHANGELOG.md)。
+当前版本：**4.3.3**（正式版），详见 [CHANGELOG](./CHANGELOG.md)。
 
 ## 发布流程
 
