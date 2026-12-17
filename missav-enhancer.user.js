@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.19
+// @version      4.0.31-dev.20
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，隐藏视频封面右上角收藏加号，其他译文保留页面原字号；演员跨页翻译独立执行、缓存立即写回，相同请求自动去重。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -2169,7 +2169,10 @@
         panel.querySelector('#mve-clear').addEventListener('click', () => {
             cache = {};
             saveCache(cache);
-            msg('缓存已清空');
+            // 演员译名缓存也一并清除：此前只清标题缓存，错译会被永久锁定无法重翻。
+            nameCache = {};
+            saveNameCache();
+            msg('缓存已清空（含演员译名），请刷新页面重新翻译');
         });
         panel.querySelector('#mve-export').addEventListener('click', exportBackup);
         const importFile = panel.querySelector('#mve-import-file');
@@ -4229,8 +4232,10 @@
      */
     const NAME_CACHE_KEY = 'nameCache';
     const NAME_MISS_TTL = 7 * 24 * 3600 * 1000;
-    // 演员改用日文原名精确匹配：旧版罗马音频次缓存可能错配，须重验一次。
-    const NAME_HIT_VERSION = 2;
+    // v3：修复「艺名(本名)」混合格式日文页译错（如 nao-suzu-mitake），旧版缓存须重验。
+    const NAME_HIT_VERSION = 3;
+    /** 少数日文页只有「艺名(本名)」混合串、免费源查不到时的人工确认译名，按 slug 精确兜底。 */
+    const NAME_OVERRIDES = { 'nao-suzu-mitake': '美竹铃' };
     // 旧版可能把网络异常误记为未命中；升级策略，让 dev.15 及更早失败记录自动重试。
     const NAME_MISS_VERSION = 6;
     let nameCache = {};
@@ -4473,7 +4478,14 @@
         if (!html) return '';
         const doc = new DOMParser().parseFromString(html, 'text/html');
         const h = doc.querySelector('h1.ahero__name') || doc.querySelector('h1');
-        return h ? (h.textContent || '').trim() : '';
+        const text = h ? (h.textContent || '').trim() : '';
+        if (!text) return '';
+        // 123AV 部分日文页 h1 为「艺名(本名)」混合串，如 Nao(美竹ｽｽﾞ)。
+        // 括号内才是可用于精确匹配的日文原名，括号外是拉丁艺名/别名；
+        // 仅当括号内确实含假名/汉字时才取，纯拉丁别名页保留原文。
+        const m = text.match(/[（(]\s*([^（）()]+?)\s*[）)]\s*$/);
+        if (m && m[1] && m[1] !== text && /[\u3040-\u30ff\uff61-\uff9f\u3400-\u9fff]/.test(m[1])) return m[1].trim();
+        return text;
     }
 
     /** GetAV 日文搜索结果里按原名精确匹配，返回演员 id */
@@ -4658,6 +4670,9 @@
     }
 
     async function fetchFollowedName(slug, lookupJavdbName = lookupJavdbNameFromMapping) {
+        // 人工确认译名优先：日文页格式特殊、免费源查不到的少数演员，避免落到罗马音频次猜测。
+        const manual = NAME_OVERRIDES[slug];
+        if (manual) return manual;
         let ja = '';
         let firstError = null;
         const rememberError = (e) => { if (!firstError) firstError = e; };

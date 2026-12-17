@@ -142,7 +142,7 @@ https://www.123av.me/cn  https://www.123av.me/cn/*
 
 ## 版本
 
-当前版本：**4.0.31-dev.19**（研发版；正式版为 4.3.0），详见 [CHANGELOG](./CHANGELOG.md)。
+当前版本：**4.0.31-dev.20**（研发版；正式版为 4.3.0），详见 [CHANGELOG](./CHANGELOG.md)。
 
 ## 发布流程
 

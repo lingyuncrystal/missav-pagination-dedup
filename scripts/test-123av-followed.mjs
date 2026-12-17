@@ -63,6 +63,10 @@ class DOMParserStub {
 const jaNameSnippet = extractFunction('    function parse123avJaName(html)', '    /** GetAV 日文搜索结果里按原名精确匹配');
 const parse123avJaName = new Function('DOMParser', `${jaNameSnippet}; return parse123avJaName;`)(DOMParserStub);
 assert(parse123avJaName('<h1 class="ahero__name">本庄鈴</h1>') === '本庄鈴', '从 123AV 日文演员页 h1 取日文原名');
+assert(parse123avJaName('<h1 class="ahero__name">Nao(美竹ｽｽﾞ)</h1>') === '美竹ｽｽﾞ',
+    '「艺名(本名)」混合 h1 取括号内的日文原名，去掉拉丁艺名前缀');
+assert(parse123avJaName('<h1 class="ahero__name">Nao (Suzu Mitake)</h1>') === 'Nao (Suzu Mitake)',
+    '纯拉丁别名无括号日文时不误截取，保留原文');
 
 const starIdSnippet = extractFunction('    function parseGetavJaStarId(html, variants)', '    /** GetAV 中文演员页 h1');
 const parseGetavJaStarId = new Function('DOMParser', `${starIdSnippet}; return parseGetavJaStarId;`)(DOMParserStub);
@@ -91,10 +95,10 @@ function makeFetch(log) {
         return { status: 404, text: '' };
     };
     return new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
-        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName',
+        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName', 'NAME_OVERRIDES',
         `${fetchSnippet}; return fetchFollowedName;`)(
         get, log, parse123avJaName, jaNameVariants, parseGetavJaStarId, parseGetavZhStarName,
-        async () => '兜底罗马音名', encodeURIComponent, get, async () => null);
+        async () => '兜底罗马音名', encodeURIComponent, get, async () => null, {});
 }
 assert(await makeFetch(() => {})('nagi-hikaru') === '凪光',
     '日文名经 GetAV 日文搜索精确定位后取回中文名');
@@ -110,28 +114,28 @@ const kaedeGet = async (url) => {
     return { status: 404, text: '' };
 };
 const fetchKaede = new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
-        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName',
+        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName', 'NAME_OVERRIDES',
         `${fetchSnippet}; return fetchFollowedName;`)(
     kaedeGet, () => {}, parse123avJaName, jaNameVariants, parseGetavJaStarId, parseGetavZhStarName,
-    async () => null, encodeURIComponent, kaedeGet, async () => null);
+    async () => null, encodeURIComponent, kaedeGet, async () => null, {});
 assert(await fetchKaede('kaede-fua') === '枫富爱' && kaedeRequests > 0,
     'Kaede Fua 也走通用日文原名精确链，不依赖个别本地别名');
 
 const failedFetch = new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
-        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName',
+        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName', 'NAME_OVERRIDES',
         `${fetchSnippet}; return fetchFollowedName;`)(
     async () => { throw new Error('GetAV 网络失败'); }, () => {}, parse123avJaName, jaNameVariants,
     parseGetavJaStarId, parseGetavZhStarName, async () => { throw new Error('罗马音兜底网络失败'); },
-    encodeURIComponent, async () => { throw new Error('123AV 网络失败'); }, async () => null);
+    encodeURIComponent, async () => { throw new Error('123AV 网络失败'); }, async () => null, {});
 let fetchThrew = false;
 try { await failedFetch('network-error'); } catch { fetchThrew = true; }
 assert(fetchThrew, '所有来源都发生网络异常时抛出错误，不能伪装成确定未命中');
 const definiteMissFetch = new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
-        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName',
+        'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName', 'NAME_OVERRIDES',
         `${fetchSnippet}; return fetchFollowedName;`)(
     async () => ({ status: 404, text: '' }), () => {}, parse123avJaName, jaNameVariants,
     parseGetavJaStarId, parseGetavZhStarName, async () => null,
-    encodeURIComponent, async () => ({ status: 404, text: '' }), async () => null);
+    encodeURIComponent, async () => ({ status: 404, text: '' }), async () => null, {});
 assert(await definiteMissFetch('not-found') === null, '明确的 404 与正常无匹配仍返回未命中');
 
 /* ---------------- 列表替换：缓存命中、原文保留、负缓存 ---------------- */
@@ -579,14 +583,35 @@ assert((await offline.loadJavdbIndex()).jp['本庄鈴'] === '本庄铃',
 // fetchFollowedName 中 jp 命中即返回，不再请求 GetAV /ja/search
 let getavCalled = false;
 const javdbFirstFetch = new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
-    'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName',
+    'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName', 'NAME_OVERRIDES',
     `${fetchSnippet}; return fetchFollowedName;`)(
     async (url) => { if (url.includes('getav.net')) getavCalled = true; return { status: 404, text: '' }; },
     () => {}, parse123avJaName, jaNameVariants, parseGetavJaStarId, parseGetavZhStarName,
     async () => null, encodeURIComponent,
     async () => ({ status: 200, text: '<h1 class="ahero__name">本庄鈴</h1>' }),
-    async (ja) => ja === '本庄鈴' ? '本庄铃' : null);
+    async (ja) => ja === '本庄鈴' ? '本庄铃' : null, {});
 assert(await javdbFirstFetch('honjo-bell') === '本庄铃' && !getavCalled,
     'JavDB jp 命中后直接返回，跳过 GetAV 反查链路');
 
-console.log('123AV 我的女演员、目录、页脚、演员专页译名、原字号保留与 JavDB 映射表单测全部通过');
+/* ---------------- 人工译名兜底 + 译名缓存可清除 ---------------- */
+// nao-suzu-mitake 日文页只有 Nao(美竹ｽｽﾞ)、JavDB/GetAV 均未收录，须按 slug 兜底为美竹铃，
+// 且优先于罗马音猜测；用注入的 NAME_OVERRIDES 验证，网络请求一次都不发。
+const overrideFetch = new Function('httpGet', 'log', 'parse123avJaName', 'jaNameVariants', 'parseGetavJaStarId',
+    'parseGetavZhStarName', 'fetchGetavName', 'encodeURIComponent', 'httpGet123avPage', 'lookupJavdbName', 'NAME_OVERRIDES',
+    `${fetchSnippet}; return fetchFollowedName;`)(
+    async () => { throw new Error('不应发起任何网络请求'); }, () => {}, parse123avJaName, jaNameVariants,
+    parseGetavJaStarId, parseGetavZhStarName, async () => null, encodeURIComponent,
+    async () => { throw new Error('不应读日文页'); }, async () => null,
+    { 'nao-suzu-mitake': '美竹铃' });
+assert(await overrideFetch('nao-suzu-mitake') === '美竹铃',
+    '人工兜底译名优先返回，不经过日文页/GetAV/罗马音链');
+
+// 源码级断言：命中版本升级使旧缓存重验；清缓存按钮同时清 nameCache。
+assert(source.includes('const NAME_HIT_VERSION = 3;'), '译名命中版本升到 3，强制重验旧版错译缓存');
+assert(source.includes("const NAME_OVERRIDES = { 'nao-suzu-mitake': '美竹铃' };"),
+    'nao-suzu-mitake 有人工确认兜底译名');
+const clearHandlerSnippet = extractFunction('        panel.querySelector(\'#mve-clear\').addEventListener', '        panel.querySelector(\'#mve-export\')');
+assert(/nameCache\s*=\s*\{\}/.test(clearHandlerSnippet) && /saveNameCache\(\)/.test(clearHandlerSnippet),
+    '「清缓存」按钮同时清空并保存演员译名缓存，错译可被重新翻译');
+
+console.log('123AV 我的女演员、目录、页脚、演员专页译名、原字号保留、JavDB 映射表、括号名兜底与缓存清除单测全部通过');
