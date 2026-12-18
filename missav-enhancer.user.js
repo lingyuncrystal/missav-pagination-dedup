@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.33
+// @version      4.0.31-dev.34
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，隐藏视频封面右上角收藏加号，其他译文保留页面原字号；演员跨页翻译独立执行、缓存立即写回，相同请求自动去重。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -1007,7 +1007,10 @@
         const hit = cache[slug] || {};
         const curPri = hit.zh ? (ZH_SRC_PRIORITY[hit.zhSrc] || ZH_SRC_PRIORITY.llm) : 0;
         if ((ZH_SRC_PRIORITY[src] || 0) < curPri) return false; // 低优先级不覆盖
-        const needVersionMark = src === 'getav' && hit.getavTitleVersion !== GETAV_TITLE_VERSION;
+        // GetAV 本站直接从卡片 DOM 取标题，不解析演员、也不需要改显示；
+        // 不写版本标记，跨站首次用到时仍会重查一次带补名的精校标题。
+        const fromCrossSiteGetav = src === 'getav' && SITE !== 'getav';
+        const needVersionMark = fromCrossSiteGetav && hit.getavTitleVersion !== GETAV_TITLE_VERSION;
         if (hit.zh === zh && hit.zhSrc === src) {
             if (!needVersionMark) return false;
             hit.getavTitleVersion = GETAV_TITLE_VERSION;
@@ -1016,7 +1019,7 @@
         hit.zh = zh;
         hit.zhSrc = src;
         hit.zhAt = Date.now(); // 写入时间：llm 译文「来源升级」按此判断新旧
-        if (src === 'getav') hit.getavTitleVersion = GETAV_TITLE_VERSION;
+        if (fromCrossSiteGetav) hit.getavTitleVersion = GETAV_TITLE_VERSION;
         cache[slug] = hit;
         return true;
     }

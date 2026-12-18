@@ -59,13 +59,19 @@ assert(parseGetavTitle(h1('404'), 'abc-123') === null, '异常页面仍返回 nu
 const cache = {};
 const ZH_SRC_PRIORITY = { getav: 4, manko: 3, jable: 2, llm: 1 };
 const setZhSnippet = extract('    function setZh(slug, zh, src) {', '    const PROMPT_VERSION');
-const setZh = new Function('cache', 'ZH_SRC_PRIORITY', 'GETAV_TITLE_VERSION',
-    `${setZhSnippet}; return setZh;`)(cache, ZH_SRC_PRIORITY, 1);
+const makeSetZh = (site, target) => new Function('cache', 'ZH_SRC_PRIORITY', 'GETAV_TITLE_VERSION', 'SITE',
+    `${setZhSnippet}; return setZh;`)(target, ZH_SRC_PRIORITY, 1, site);
+const setZh = makeSetZh('missav', cache);
 assert(setZh('abc-123', 'ABC-123 单人作品 小花', 'getav') === true && cache['abc-123'].getavTitleVersion === 1,
-    '新写入的 GetAV 标题带格式版本标记');
+    '跨站写入的 GetAV 标题带格式版本标记');
 delete cache['abc-123'].getavTitleVersion;
 assert(setZh('abc-123', 'ABC-123 单人作品 小花', 'getav') === true && cache['abc-123'].getavTitleVersion === 1,
     '旧格式缓存即使标题相同也标记为待升级');
+const getavCache = {};
+const setZhOnGetav = makeSetZh('getav', getavCache);
+assert(setZhOnGetav('abc-456', 'ABC-456 网站原标题', 'getav') === true &&
+    getavCache['abc-456'].zh === 'ABC-456 网站原标题' && !getavCache['abc-456'].getavTitleVersion,
+'GetAV 本站标题只入缓存，不写升级标记、不触发跨站补名流程');
 const querySnippet = extract('    function needGetavQuery(slugs) {', '    /* ---------------- Kimi 大模型翻译 ----------------');
 const queryCache = {
     'atid-379': { zh: 'ATID-379 舔舐侵犯 义父的欲望4', zhSrc: 'manko', zhAt: Date.now() },
