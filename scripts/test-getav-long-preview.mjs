@@ -78,7 +78,12 @@ function createHarness() {
     }
     const config = { getavLongPreview: true };
     const location = { pathname: '/zh', origin: 'https://getav.net' };
-    const emit = (type, event) => (listeners[type] || []).slice().forEach((fn) => fn(event));
+    const emit = (type, event) => {
+        for (const fn of (listeners[type] || []).slice()) {
+            fn(event);
+            if (event && event.__stopped) break;
+        }
+    };
     const factory = new Function(
         'SITE', 'location', 'config', 'document', 'HTMLVideoElement',
         `function baseCodeFromSlug(raw) { return String(raw || '').replace(/-(chinese-subtitle|english-subtitle|uncensored-leaked|uncensored-leak|uncensored)$/i, ''); }
@@ -91,7 +96,7 @@ function createHarness() {
     );
     const api = factory('getav', location, config, document, FakeVideo);
     api.initGetavLongPreview();
-    return { api, videos, config, location, FakeVideo, emit };
+    return { api, videos, config, location, FakeVideo, emit, document };
 }
 
 // 只接受用户指定的 d.surrit.com MP4 形式
@@ -196,6 +201,34 @@ function createHarness() {
     assert(!second.paused && second.src.includes('d.surrit.com'), '只保留当前 MissAV 预览播放');
     h.emit('playing', { target: second });
     second.pause();
+}
+
+// GetAV 的 React 会在媒体 error 时卸载预览节点：脚本必须拦截候选错误，
+// 否则首个 404 后节点被移除，后续候选和恢复原预览都收不到 error
+{
+    const h = createHarness();
+    let siteErrorCalls = 0;
+    h.document.addEventListener('error', () => { siteErrorCalls++; });
+    const video = new h.FakeVideo('jur-945', 'JUR-945');
+    const makeErrorEvent = () => ({
+        target: video,
+        __stopped: false,
+        stopPropagation() { this.__stopped = true; },
+        stopImmediatePropagation() { this.__stopped = true; },
+    });
+    video.play();
+    h.emit('error', makeErrorEvent());
+    const state = h.api.getState(video);
+    assert(siteErrorCalls === 0, '候选 404 错误不传播给 GetAV 的 React 监听');
+    assert(state.candidateIndex === 1 && state.mode === 'external', '拦截错误后继续探测下一候选');
+    h.emit('error', makeErrorEvent());
+    assert(siteErrorCalls === 0 && state.candidateIndex === 2, '连续候选 404 仍由脚本处理');
+    h.emit('error', makeErrorEvent());
+    assert(state.mode === 'original' && video.src.includes('static.worldstatic.com') && !video.paused,
+        '三个候选全部 404 后恢复并播放 GetAV 原预览');
+    h.emit('error', makeErrorEvent());
+    assert(siteErrorCalls === 1, '恢复原预览后媒体错误交还 GetAV 处理');
+    video.pause();
 }
 
 console.log('GetAV MissAV MP4 预览夹具全部通过');

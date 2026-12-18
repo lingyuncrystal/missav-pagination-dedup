@@ -137,7 +137,7 @@ https://www.123av.me/cn  https://www.123av.me/cn/*
 | grid | 片单网格化：复用站点自带 Tailwind 工具类；只调 class 与节点位置，不破坏 Alpine.js；MissAV Plus 注入错位的筛选条自动移回 |
 | dedup | 翻页去重：从 URL `?page=` 取页码，按「路径 + 查询参数」区分列表；重复卡片 `display: none` 隐藏，`sessionStorage` 会话级存储 |
 | preview | 预览独占与 123AV 列表预览拦截：`play` 事件不冒泡，在 document 捕获阶段监听；新预览开播时暂停其余预览，并把旧卡片 id 从 Alpine `holdPreviews` 状态数组移除以还原封面（识别特征：`loop` 循环或 preview.mp4 源），不碰详情页主播放器。123AV 无手势预览还会移除 `controls`、调用 Alpine `preview()` 的 `stop()` 并隐藏视频，避免封面残留播放按钮；触摸端截断 `touchstart`，仅 `touchend` 轻点（< 12px、< 700ms）才手动 `start()` |
-| titles | 标题修正：隐藏 iframe 抓 `/ja/` 页面（站点有 Cloudflare 人机验证，fetch/XHR 拿不到未缓存页面，iframe 让浏览器自己完成验证）；大模型重译兼容 OpenAI 格式 `/chat/completions`（404 时自动发现可用模型），每批 ≤20 条，`response_format` 不支持时自动降级。Jable 走独立流程：按假名/汉字判定标题语言，中文加「字幕」徽章、日文记缓存后走同一套大模型翻译，中文原文不入缓存避免污染多站共用缓存 |
+| titles | 标题修正：隐藏 iframe 抓 `/ja/` 页面（站点有 Cloudflare 人机验证，fetch/XHR 拿不到未缓存页面，iframe 让浏览器自己完成验证）；大模型重译兼容 OpenAI 格式 `/chat/completions`（404 时自动发现可用模型），每批 ≤20 条，`response_format` 不支持时自动降级。Jable 走独立流程：按假名/汉字判定标题语言，中文加「字幕」徽章、日文记缓存后走同一套大模型翻译，中文原文不入缓存避免污染多站共用缓存；跨站复用 GetAV 标题时对单人作品按演员粉色头像圈识别唯一女演员，标题未含名字时补在末尾（GetAV 本站标题不改） |
 | settings-ui | 浮动按钮 + 设置面板；大模型服务预设（`PROVIDERS`）下拉选择自动填地址/模型，旧配置按 baseUrl 反推归类；`GM_setValue` 持久缓存 slug → 日文/中文标题；Jable 上自动隐藏 MissAV 专属开关；MissAV Plus 重渲染标题时由 MutationObserver 防抖回写 |
 | getav-ui | GetAV 界面增强（原独立脚本并入）：解除标题截断、title 属性补全、订阅页三列网格；手机端已展开左侧抽屉的链接分组使用自适应多列布局；独立 MutationObserver 增量扫描新增节点 |
 | getav-long-preview | GetAV 非详情页在用户触发短预览后直接按番号和卡片版本生成 `https://d.surrit.com/<番号>-<版本>/preview.mp4`；无码优先 `uncensored-leak`、字幕优先 `chinese-subtitle`，媒体错误依次尝试下一版本，全部失败恢复原 MP4；保留原站 loop，无 60 秒限制，不请求接口或加载 hls.js，WeakMap 管理多视频状态 |

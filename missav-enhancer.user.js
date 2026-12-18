@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.3.4
+// @version      4.4.0
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，隐藏视频封面右上角收藏加号，其他译文保留页面原字号；演员跨页翻译独立执行、缓存立即写回，相同请求自动去重。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -907,6 +907,11 @@
         const video = event.target;
         const state = getavLongPreviewStates.get(video);
         if (!state || state.mode !== 'external' || state.restoring) return;
+        // GetAV 的 React 媒体错误监听会直接卸载预览节点：首个候选 404 后节点被移除，
+        // 后续候选的 error 不再到达 document，既无法继续探测也恢复不了原预览。
+        // 候选地址由本脚本探测，错误只交给本脚本处理，不能传给站点的 React 监听。
+        if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+        else if (typeof event.stopPropagation === 'function') event.stopPropagation();
         failGetavExternalPreview(video, state, state.token);
     }
 
@@ -994,16 +999,27 @@
      * 高优先级来源可以覆盖低优先级；低优先级永远不能覆盖高优先级。
      * 旧缓存条目没有 zhSrc 字段：有 zh 即视为 llm 级（1）。 */
     const ZH_SRC_PRIORITY = { getav: 4, manko: 3, jable: 2, llm: 1 };
+    // GetAV 标题格式升级：单人影片会在标题末尾补女演员名；旧缓存需要一次性重查。
+    const GETAV_TITLE_VERSION = 1;
 
     /** 按优先级写入中文标题；返回是否真正发生变更（供保存缓存判断） */
     function setZh(slug, zh, src) {
         const hit = cache[slug] || {};
         const curPri = hit.zh ? (ZH_SRC_PRIORITY[hit.zhSrc] || ZH_SRC_PRIORITY.llm) : 0;
         if ((ZH_SRC_PRIORITY[src] || 0) < curPri) return false; // 低优先级不覆盖
-        if (hit.zh === zh && hit.zhSrc === src) return false;
+        // GetAV 本站直接从卡片 DOM 取标题，不解析演员、也不需要改显示；
+        // 不写版本标记，跨站首次用到时仍会重查一次带补名的精校标题。
+        const fromCrossSiteGetav = src === 'getav' && SITE !== 'getav';
+        const needVersionMark = fromCrossSiteGetav && hit.getavTitleVersion !== GETAV_TITLE_VERSION;
+        if (hit.zh === zh && hit.zhSrc === src) {
+            if (!needVersionMark) return false;
+            hit.getavTitleVersion = GETAV_TITLE_VERSION;
+            return true;
+        }
         hit.zh = zh;
         hit.zhSrc = src;
         hit.zhAt = Date.now(); // 写入时间：llm 译文「来源升级」按此判断新旧
+        if (fromCrossSiteGetav) hit.getavTitleVersion = GETAV_TITLE_VERSION;
         cache[slug] = hit;
         return true;
     }
@@ -1243,6 +1259,20 @@
         // 跳转/提示/劫持页（如某些网络下被劫持到标题为 miss.ws 的页面），
         // 绝不能入库，否则标题会被替换成垃圾文本
         if (slug && t.toLowerCase().indexOf(slug) === -1) return null;
+        // 单人作品：GetAV 演员头像用粉色圈标女演员、蓝色圈标男演员。
+        // 只有一位女演员且标题尚未写出她的名字时，把女演员名补在标题末尾；
+        // 多人作品不补，避免把一串演员名塞进标题。
+        const actresses = [];
+        const seenStars = new Set();
+        doc.querySelectorAll('a[href*="/zh/stars/"]').forEach((a) => {
+            if (!a.querySelector('.ring-pink-400')) return;
+            const id = (String(a.getAttribute('href') || '').match(/\/zh\/stars\/(\d+)/i) || [])[1];
+            if (id && seenStars.has(id)) return; // 影片页可能重复输出同一演员链接
+            if (id) seenStars.add(id);
+            const name = String(a.textContent || '').replace(/\s+/g, ' ').trim();
+            if (name && !actresses.includes(name)) actresses.push(name);
+        });
+        if (actresses.length === 1 && !t.includes(actresses[0])) return t + ' ' + actresses[0];
         return t;
     }
 
@@ -1252,13 +1282,25 @@
      */
     async function fetchGetavTitle(slug) {
         const hit = cache[slug];
-        if (hit && hit.getavMiss && Date.now() - hit.getavMiss < MISS_TTL) return null;
+        if (hit && hit.getavMiss && Date.now() - hit.getavMiss < MISS_TTL) {
+            // 旧缓存可能在负缓存期内，标记为已检查过新格式，避免每次翻页重复重查
+            if (hit.getavTitleVersion !== GETAV_TITLE_VERSION) {
+                hit.getavTitleVersion = GETAV_TITLE_VERSION;
+                saveCache(cache);
+            }
+            return null;
+        }
         try {
             const r = await httpGet('https://getav.net/zh/videos/' + encodeURIComponent(slug));
             if (r.status < 200 || r.status >= 300) {
                 // 404 = 确认未收录，写负缓存；5xx 等异常不写，下次重试
                 if (r.status === 404) {
-                    cache[slug] = Object.assign(cache[slug] || {}, { getavMiss: Date.now() });
+                    const miss = Object.assign(cache[slug] || {}, {
+                        getavMiss: Date.now(),
+                        getavTitleVersion: GETAV_TITLE_VERSION,
+                    });
+                    cache[slug] = miss;
+                    saveCache(cache);
                 }
                 return null;
             }
@@ -1565,13 +1607,14 @@
     }
 
     /**
-     * 批量解析：批量查 GetAV（并发 ≤2），命中的按来源优先级写缓存并即时回写页面。
+     * 批量解析：命中的按来源优先级写缓存并即时回写页面。
+     * GetAV 免费直连用 4 并发；Manko 每部两次请求，仍用 2 并发降低压力。
      * 返回未命中的番号数组，交给下一层。
      */
-    async function resolveVia(slugs, fetchTitle, src) {
+    async function resolveVia(slugs, fetchTitle, src, concurrency = 2) {
         const missed = [];
-        for (let i = 0; i < slugs.length; i += 2) {
-            await Promise.all(slugs.slice(i, i + 2).map(async (s) => {
+        for (let i = 0; i < slugs.length; i += concurrency) {
+            await Promise.all(slugs.slice(i, i + concurrency).map(async (s) => {
                 const title = await fetchTitle(s);
                 if (title && setZh(s, title, src)) {
                     saveCache(cache);
@@ -1582,8 +1625,51 @@
         }
         return missed;
     }
-    const resolveViaGetav = (slugs) => resolveVia(slugs, fetchGetavTitle, 'getav');
-    const resolveViaManko = (slugs) => resolveVia(slugs, fetchMankoTitle, 'manko');
+    const resolveViaGetav = (slugs) => resolveVia(slugs, fetchGetavTitle, 'getav', 4);
+    const resolveViaManko = (slugs) => resolveVia(slugs, fetchMankoTitle, 'manko', 2);
+
+    // 一次性格式升级（旧缓存补演员名）不与当前页标题链抢请求：主流程结束后
+    // 再低并发、慢启动地在后台完成，边到边写，页面不再等这批请求才显示。
+    const getavUpgradeScheduled = new Set();
+    function splitGetavQueries(slugs) {
+        const urgent = [];
+        const upgradeOnly = [];
+        needGetavQuery(slugs).forEach((s) => {
+            const hit = cache[s];
+            if (hit && hit.zh && hit.getavTitleVersion !== GETAV_TITLE_VERSION) upgradeOnly.push(s);
+            else urgent.push(s);
+        });
+        return { urgent, upgradeOnly };
+    }
+    function scheduleGetavUpgrade(slugs) {
+        const pending = slugs.filter((s) => !getavUpgradeScheduled.has(s));
+        if (!pending.length) return;
+        pending.forEach((s) => getavUpgradeScheduled.add(s));
+        setTimeout(() => backgroundUpgradeGetav(pending), 600);
+    }
+    async function backgroundUpgradeGetav(slugs) {
+        const href = location.href;
+        for (let i = 0; i < slugs.length; i += 2) {
+            if (location.href !== href || running) {
+                // 用户已经翻页或又点了翻译：保留未完成的标记，下次再补
+                setTimeout(() => backgroundUpgradeGetav(slugs.slice(i)), 1200);
+                return;
+            }
+            await Promise.all(slugs.slice(i, i + 2).map(async (s) => {
+                try {
+                    const title = await fetchGetavTitle(s);
+                    if (!title) return;
+                    if (setZh(s, title, 'getav')) {
+                        saveCache(cache);
+                        if (location.href === href) applyCached(collectCards());
+                    }
+                } catch (e) {
+                    log('后台升级 GetAV 标题失败 ' + s, e);
+                }
+            }));
+            await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+    }
 
     /* ---------------- 免费标题源查询候选（含「来源升级」） ----------------
      * GetAV 的收录是增长的：昨天 404 的番号今天可能有了精校中字。
@@ -1610,6 +1696,11 @@
         return slugs.filter((s) => {
             const hit = cache[s];
             if (!hit || !hit.zh) return true;                                  // 无中文：常规查询
+            // GetAV 标题格式升级（单人影片补女演员名）：旧缓存无论来自哪个源，
+            // 都一次性重查；Manko/LLM/Jable 的旧标题原本不会触发 GetAV 查询，
+            // 导致这部分影片永远拿不到补名后的 GetAV 精校标题。
+            if (hit.getavTitleVersion !== GETAV_TITLE_VERSION) return true;
+            if (hit.zhSrc === 'getav') return false;                           // 已是新格式精校中文
             if (hit.zhSrc !== 'llm') return false;                             // 已是 Manko/精校/官方中文
             if (hit.zhAt && now - hit.zhAt < UPGRADE_AFTER) return false;      // 译文还新鲜
             if (hit.getavMiss && now - hit.getavMiss < UPGRADE_AFTER) return false; // 近期确认未收录
@@ -1932,7 +2023,7 @@
         const slugs = [...new Set(cards.map((c) => c.slug))];
         // 先算好有没有网络工作要做：全部命中缓存时直接早退——
         // Observer 高频回调（我们自己改 DOM 也会触发）不能让按钮状态空闪
-        const wantZh = needGetavQuery(slugs);
+        const { urgent: wantZh, upgradeOnly } = splitGetavQueries(slugs);
         const wantManko = needMankoQuery(slugs);
         const needLlm = () => config.apiKey
             ? slugs.filter((s) => cache[s] && cache[s].ja && !cache[s].zh)
@@ -1970,6 +2061,7 @@
                 rerunAfter = false;
                 setTimeout(enhanceTitles, 500);
             }
+            if (upgradeOnly.length) scheduleGetavUpgrade(upgradeOnly);
         }
     }
 
@@ -2038,7 +2130,7 @@
             }
         });
         if (changed) saveCache(cache);
-        applyCached(cards);
+        // GetAV 本站保持站点原标题：只把本站标题入缓存供跨站复用，绝不把缓存回写到本站卡片。
         return cards;
     }
 
@@ -2071,7 +2163,6 @@
                     setZh(s, zhArr[j], 'llm');
                 });
                 saveCache(cache);
-                applyCached(collectGetavCards());
             }
             lastError = null;
             setButtonState('done');
@@ -2190,7 +2281,7 @@
         const cards = process123avDom();
         if (!cards.length) return;
         const slugs = [...new Set(cards.map((c) => c.slug))];
-        const wantZh = needGetavQuery(slugs);
+        const { urgent: wantZh, upgradeOnly } = splitGetavQueries(slugs);
         const wantManko = needMankoQuery(slugs);
         const pending = slugs.filter((s) => !cache[s] || !cache[s].zh);
         if (!wantZh.length && !wantManko.length && (!config.apiKey || !pending.length)) return;
@@ -2234,6 +2325,7 @@
                 rerunAfter = false;
                 setTimeout(enhanceTitles, 500);
             }
+            if (upgradeOnly.length) scheduleGetavUpgrade(upgradeOnly);
         }
     }
 
@@ -2304,7 +2396,7 @@
         const needJa = allSlugs.filter((s) => !cache[s] || !cache[s].ja);
         // 中文标题链：GetAV 精校中文免费、无需 Key，缺中文的番号就是有工作可做
         // （含「来源升级」：超过 3 天的 llm 旧译文会重查 GetAV，命中以精校替换机翻）
-        const needZh = needGetavQuery(allSlugs);
+        const { urgent: needZh, upgradeOnly } = splitGetavQueries(allSlugs);
         const needManko = needMankoQuery(allSlugs);
         // 日文抓取（iframe + CF 验证，成本高）只服务大模型翻译：没填 Key 抓到也没人翻，
         // 直接跳过，只跑免费中文源
@@ -2391,6 +2483,7 @@
                 rerunAfter = false;
                 setTimeout(enhanceTitles, 500);
             }
+            if (upgradeOnly.length) scheduleGetavUpgrade(upgradeOnly);
         }
     }
 
@@ -2895,7 +2988,7 @@
                     cacheCount = Object.keys(cache).length;
                 }
                 msg('导入成功：配置 + ' + cacheCount + ' 条缓存，已生效');
-                applyCached(collectCards()); // 标题立即按导入的配置/缓存回写
+                if (SITE !== 'getav') applyCached(collectCards()); // GetAV 本站标题永远保持站点原文
                 enhanceTitles();
             } catch (e) {
                 msg('导入失败：' + e.message);
