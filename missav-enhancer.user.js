@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.36
+// @version      4.0.31-dev.37
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，隐藏视频封面右上角收藏加号，其他译文保留页面原字号；演员跨页翻译独立执行、缓存立即写回，相同请求自动去重。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -1607,13 +1607,14 @@
     }
 
     /**
-     * 批量解析：批量查 GetAV（并发 ≤2），命中的按来源优先级写缓存并即时回写页面。
+     * 批量解析：命中的按来源优先级写缓存并即时回写页面。
+     * GetAV 免费直连用 4 并发；Manko 每部两次请求，仍用 2 并发降低压力。
      * 返回未命中的番号数组，交给下一层。
      */
-    async function resolveVia(slugs, fetchTitle, src) {
+    async function resolveVia(slugs, fetchTitle, src, concurrency = 2) {
         const missed = [];
-        for (let i = 0; i < slugs.length; i += 2) {
-            await Promise.all(slugs.slice(i, i + 2).map(async (s) => {
+        for (let i = 0; i < slugs.length; i += concurrency) {
+            await Promise.all(slugs.slice(i, i + concurrency).map(async (s) => {
                 const title = await fetchTitle(s);
                 if (title && setZh(s, title, src)) {
                     saveCache(cache);
@@ -1624,8 +1625,51 @@
         }
         return missed;
     }
-    const resolveViaGetav = (slugs) => resolveVia(slugs, fetchGetavTitle, 'getav');
-    const resolveViaManko = (slugs) => resolveVia(slugs, fetchMankoTitle, 'manko');
+    const resolveViaGetav = (slugs) => resolveVia(slugs, fetchGetavTitle, 'getav', 4);
+    const resolveViaManko = (slugs) => resolveVia(slugs, fetchMankoTitle, 'manko', 2);
+
+    // 一次性格式升级（旧缓存补演员名）不与当前页标题链抢请求：主流程结束后
+    // 再低并发、慢启动地在后台完成，边到边写，页面不再等这批请求才显示。
+    const getavUpgradeScheduled = new Set();
+    function splitGetavQueries(slugs) {
+        const urgent = [];
+        const upgradeOnly = [];
+        needGetavQuery(slugs).forEach((s) => {
+            const hit = cache[s];
+            if (hit && hit.zh && hit.getavTitleVersion !== GETAV_TITLE_VERSION) upgradeOnly.push(s);
+            else urgent.push(s);
+        });
+        return { urgent, upgradeOnly };
+    }
+    function scheduleGetavUpgrade(slugs) {
+        const pending = slugs.filter((s) => !getavUpgradeScheduled.has(s));
+        if (!pending.length) return;
+        pending.forEach((s) => getavUpgradeScheduled.add(s));
+        setTimeout(() => backgroundUpgradeGetav(pending), 600);
+    }
+    async function backgroundUpgradeGetav(slugs) {
+        const href = location.href;
+        for (let i = 0; i < slugs.length; i += 2) {
+            if (location.href !== href || running) {
+                // 用户已经翻页或又点了翻译：保留未完成的标记，下次再补
+                setTimeout(() => backgroundUpgradeGetav(slugs.slice(i)), 1200);
+                return;
+            }
+            await Promise.all(slugs.slice(i, i + 2).map(async (s) => {
+                try {
+                    const title = await fetchGetavTitle(s);
+                    if (!title) return;
+                    if (setZh(s, title, 'getav')) {
+                        saveCache(cache);
+                        if (location.href === href) applyCached(collectCards());
+                    }
+                } catch (e) {
+                    log('后台升级 GetAV 标题失败 ' + s, e);
+                }
+            }));
+            await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+    }
 
     /* ---------------- 免费标题源查询候选（含「来源升级」） ----------------
      * GetAV 的收录是增长的：昨天 404 的番号今天可能有了精校中字。
@@ -1979,7 +2023,7 @@
         const slugs = [...new Set(cards.map((c) => c.slug))];
         // 先算好有没有网络工作要做：全部命中缓存时直接早退——
         // Observer 高频回调（我们自己改 DOM 也会触发）不能让按钮状态空闪
-        const wantZh = needGetavQuery(slugs);
+        const { urgent: wantZh, upgradeOnly } = splitGetavQueries(slugs);
         const wantManko = needMankoQuery(slugs);
         const needLlm = () => config.apiKey
             ? slugs.filter((s) => cache[s] && cache[s].ja && !cache[s].zh)
@@ -2017,6 +2061,7 @@
                 rerunAfter = false;
                 setTimeout(enhanceTitles, 500);
             }
+            if (upgradeOnly.length) scheduleGetavUpgrade(upgradeOnly);
         }
     }
 
@@ -2236,7 +2281,7 @@
         const cards = process123avDom();
         if (!cards.length) return;
         const slugs = [...new Set(cards.map((c) => c.slug))];
-        const wantZh = needGetavQuery(slugs);
+        const { urgent: wantZh, upgradeOnly } = splitGetavQueries(slugs);
         const wantManko = needMankoQuery(slugs);
         const pending = slugs.filter((s) => !cache[s] || !cache[s].zh);
         if (!wantZh.length && !wantManko.length && (!config.apiKey || !pending.length)) return;
@@ -2280,6 +2325,7 @@
                 rerunAfter = false;
                 setTimeout(enhanceTitles, 500);
             }
+            if (upgradeOnly.length) scheduleGetavUpgrade(upgradeOnly);
         }
     }
 
@@ -2350,7 +2396,7 @@
         const needJa = allSlugs.filter((s) => !cache[s] || !cache[s].ja);
         // 中文标题链：GetAV 精校中文免费、无需 Key，缺中文的番号就是有工作可做
         // （含「来源升级」：超过 3 天的 llm 旧译文会重查 GetAV，命中以精校替换机翻）
-        const needZh = needGetavQuery(allSlugs);
+        const { urgent: needZh, upgradeOnly } = splitGetavQueries(allSlugs);
         const needManko = needMankoQuery(allSlugs);
         // 日文抓取（iframe + CF 验证，成本高）只服务大模型翻译：没填 Key 抓到也没人翻，
         // 直接跳过，只跑免费中文源
@@ -2437,6 +2483,7 @@
                 rerunAfter = false;
                 setTimeout(enhanceTitles, 500);
             }
+            if (upgradeOnly.length) scheduleGetavUpgrade(upgradeOnly);
         }
     }
 
