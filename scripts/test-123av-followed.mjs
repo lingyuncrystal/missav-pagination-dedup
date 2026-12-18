@@ -21,7 +21,7 @@ function extractFunction(start, end) {
 
 const cnGuardSnippet = extractFunction('    function is123avCnPage()', '    /** 统一日志');
 const header = source.slice(0, source.indexOf('// ==/UserScript=='));
-assert(/^\/\/ @version\s+4\.0\.\d+-dev\.\d+$/m.test(header), 'dev 版本号符合 publish-dev.sh 规则');
+assert(/^\/\/ @version\s+\d+\.\d+\.\d+(?:-dev\.\d+)?$/m.test(header), '版本号为 dev 或正式语义化格式');
 assert(header.includes('我的女演员'), '脚本描述包含「我的女演员」译名');
 assert(source.includes("document.querySelectorAll('a.acard[href*=\"/actresses/\"] .acard__name')"),
     '只采集我的女演员列表卡片名，不碰页脚女演员导航');
