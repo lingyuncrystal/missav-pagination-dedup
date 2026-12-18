@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.0.31-dev.31
+// @version      4.0.31-dev.32
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，隐藏视频封面右上角收藏加号，其他译文保留页面原字号；演员跨页翻译独立执行、缓存立即写回，相同请求自动去重。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -999,16 +999,24 @@
      * 高优先级来源可以覆盖低优先级；低优先级永远不能覆盖高优先级。
      * 旧缓存条目没有 zhSrc 字段：有 zh 即视为 llm 级（1）。 */
     const ZH_SRC_PRIORITY = { getav: 4, manko: 3, jable: 2, llm: 1 };
+    // GetAV 标题格式升级：单人影片会在标题末尾补女演员名；旧缓存需要一次性重查。
+    const GETAV_TITLE_VERSION = 1;
 
     /** 按优先级写入中文标题；返回是否真正发生变更（供保存缓存判断） */
     function setZh(slug, zh, src) {
         const hit = cache[slug] || {};
         const curPri = hit.zh ? (ZH_SRC_PRIORITY[hit.zhSrc] || ZH_SRC_PRIORITY.llm) : 0;
         if ((ZH_SRC_PRIORITY[src] || 0) < curPri) return false; // 低优先级不覆盖
-        if (hit.zh === zh && hit.zhSrc === src) return false;
+        const needVersionMark = src === 'getav' && hit.getavTitleVersion !== GETAV_TITLE_VERSION;
+        if (hit.zh === zh && hit.zhSrc === src) {
+            if (!needVersionMark) return false;
+            hit.getavTitleVersion = GETAV_TITLE_VERSION;
+            return true;
+        }
         hit.zh = zh;
         hit.zhSrc = src;
         hit.zhAt = Date.now(); // 写入时间：llm 译文「来源升级」按此判断新旧
+        if (src === 'getav') hit.getavTitleVersion = GETAV_TITLE_VERSION;
         cache[slug] = hit;
         return true;
     }
@@ -1248,6 +1256,20 @@
         // 跳转/提示/劫持页（如某些网络下被劫持到标题为 miss.ws 的页面），
         // 绝不能入库，否则标题会被替换成垃圾文本
         if (slug && t.toLowerCase().indexOf(slug) === -1) return null;
+        // 单人作品：GetAV 演员头像用粉色圈标女演员、蓝色圈标男演员。
+        // 只有一位女演员且标题尚未写出她的名字时，把女演员名补在标题末尾；
+        // 多人作品不补，避免把一串演员名塞进标题。
+        const actresses = [];
+        const seenStars = new Set();
+        doc.querySelectorAll('a[href*="/zh/stars/"]').forEach((a) => {
+            if (!a.querySelector('.ring-pink-400')) return;
+            const id = (String(a.getAttribute('href') || '').match(/\/zh\/stars\/(\d+)/i) || [])[1];
+            if (id && seenStars.has(id)) return; // 影片页可能重复输出同一演员链接
+            if (id) seenStars.add(id);
+            const name = String(a.textContent || '').replace(/\s+/g, ' ').trim();
+            if (name && !actresses.includes(name)) actresses.push(name);
+        });
+        if (actresses.length === 1 && !t.includes(actresses[0])) return t + ' ' + actresses[0];
         return t;
     }
 
@@ -1257,13 +1279,23 @@
      */
     async function fetchGetavTitle(slug) {
         const hit = cache[slug];
-        if (hit && hit.getavMiss && Date.now() - hit.getavMiss < MISS_TTL) return null;
+        if (hit && hit.getavMiss && Date.now() - hit.getavMiss < MISS_TTL) {
+            // 旧缓存可能在负缓存期内，标记为已检查过新格式，避免每次翻页重复重查
+            if (hit.zhSrc === 'getav' && hit.getavTitleVersion !== GETAV_TITLE_VERSION) {
+                hit.getavTitleVersion = GETAV_TITLE_VERSION;
+                saveCache(cache);
+            }
+            return null;
+        }
         try {
             const r = await httpGet('https://getav.net/zh/videos/' + encodeURIComponent(slug));
             if (r.status < 200 || r.status >= 300) {
                 // 404 = 确认未收录，写负缓存；5xx 等异常不写，下次重试
                 if (r.status === 404) {
-                    cache[slug] = Object.assign(cache[slug] || {}, { getavMiss: Date.now() });
+                    const miss = Object.assign(cache[slug] || {}, { getavMiss: Date.now() });
+                    if (miss.zhSrc === 'getav') miss.getavTitleVersion = GETAV_TITLE_VERSION;
+                    cache[slug] = miss;
+                    saveCache(cache);
                 }
                 return null;
             }
@@ -1615,6 +1647,8 @@
         return slugs.filter((s) => {
             const hit = cache[s];
             if (!hit || !hit.zh) return true;                                  // 无中文：常规查询
+            // GetAV 标题格式升级（单人影片补女演员名）：旧缓存一次性重查
+            if (hit.zhSrc === 'getav') return hit.getavTitleVersion !== GETAV_TITLE_VERSION;
             if (hit.zhSrc !== 'llm') return false;                             // 已是 Manko/精校/官方中文
             if (hit.zhAt && now - hit.zhAt < UPGRADE_AFTER) return false;      // 译文还新鲜
             if (hit.getavMiss && now - hit.getavMiss < UPGRADE_AFTER) return false; // 近期确认未收录
