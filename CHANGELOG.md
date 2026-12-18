@@ -1,5 +1,10 @@
 # Changelog
 
+## [4.0.31-dev.31] - 2026-12-18
+
+- **修复候选地址 404 时 GetAV 卸载预览、无法回退原片**：JUR-945 的 `jur-945/preview.mp4`、`jur-945-uncensored-leak/preview.mp4`、`jur-945-chinese-subtitle/preview.mp4` 均返回 404，而 GetAV 原预览 `JUR-945_preview.mp4` 可正常播放。原逻辑在首个候选 `error` 后继续换源时，GetAV 的 React 媒体错误监听同时卸载了预览节点；节点脱离文档后后续 `error` 不再到达脚本监听，导致既不尝试下一候选也不恢复原预览，页面没有任何预览可播放。现脚本处理候选错误时阻止事件传播到站点 React 监听，逐级探测全部失败后再恢复并播放 GetAV 原预览。
+- **验证**：新增 GetAV 卸载模拟回归（候选错误不触发站点监听、三级候选全部 404 后恢复原预览并播放、恢复后错误事件仍交还站点）；`node --check` 与全量本地测试通过。Chrome 真站悬停 JUR-945 实测：3 个 `d.surrit.com` 候选均 404 后约 1.8 秒恢复 `static.worldstatic.com/sprites/videos/JUR-945_preview.mp4` 并持续播放。
+
 ## [4.0.31-dev.30] - 2026-12-17
 
 - **修复 SNOS-006 等版本缺失时预览不回退**：MissAV 的 `snos-006-uncensored-leak/preview.mp4` 返回 404，但字幕版与原始番号地址存在。浏览器对缺失媒体可能直接拒绝 `play()`，旧逻辑将其视为全部失败并立即恢复原预览，跳过后续有效地址；现改为 `play()` Promise 拒绝或同步抛错时也按候选顺序尝试下一地址，全部失败才回退。候选序号校验避免旧播放 Promise 的延迟拒绝跳过新地址。
