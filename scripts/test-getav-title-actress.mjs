@@ -66,7 +66,16 @@ assert(setZh('abc-123', 'ABC-123 单人作品 小花', 'getav') === true && cach
 delete cache['abc-123'].getavTitleVersion;
 assert(setZh('abc-123', 'ABC-123 单人作品 小花', 'getav') === true && cache['abc-123'].getavTitleVersion === 1,
     '旧格式缓存即使标题相同也标记为待升级');
-assert(source.includes("if (hit.zhSrc === 'getav') return hit.getavTitleVersion !== GETAV_TITLE_VERSION;"),
-    '旧 GetAV 标题缓存会一次性重查');
+const querySnippet = extract('    function needGetavQuery(slugs) {', '    /* ---------------- Kimi 大模型翻译 ----------------');
+const queryCache = {
+    'atid-379': { zh: 'ATID-379 舔舐侵犯 义父的欲望4', zhSrc: 'manko', zhAt: Date.now() },
+    'fresh-llm': { zh: 'FRESH-001 机翻标题', zhSrc: 'llm', zhAt: Date.now(), getavTitleVersion: 1 },
+};
+const needGetavQuery = new Function('cache', 'UPGRADE_AFTER', 'GETAV_TITLE_VERSION',
+    `${querySnippet}; return needGetavQuery;`)(queryCache, 3 * 24 * 3600 * 1000, 1);
+assert(needGetavQuery(['atid-379']).length === 1, '旧 Manko 缓存也重查 GetAV，才能拿到补名后的标题');
+queryCache['atid-379'].getavTitleVersion = 1;
+assert(needGetavQuery(['atid-379']).length === 0, '升级后不再重复重查');
+assert(needGetavQuery(['fresh-llm']).length === 0, '新格式 llm 缓存仍按原有 3 天节奏升级');
 
 console.log('GetAV 单人影片标题补女演员名夹具全部通过');
