@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.4.0-dev.2
+// @version      4.4.0-dev.3
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，隐藏视频封面右上角收藏加号，其他译文保留页面原字号；演员跨页翻译独立执行、缓存立即写回，相同请求自动去重。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -2526,11 +2526,11 @@
             '<button id="mve-diag" style="flex:1;' + ghostBtn + '">诊断</button>' +
             '</div>' +
             '<button id="mve-getav-verify" style="width:100%;margin-top:8px;' + ghostBtn + '">打开 GetAV 验证页</button>' +
-            '<div style="display:flex;gap:8px;margin-top:8px">' +
+            '<div id="mve-actor-tools" style="display:flex;gap:8px;margin-top:8px">' +
             '<input id="mve-actor-slug" placeholder="演员 slug 如 honjo-bell（留空=当前页）" style="flex:1;min-width:0;padding:6px 8px;border-radius:6px;border:1px solid #3a4256;background:#1a1f2b;color:#d7dfef;font-size:12px">' +
             '<button id="mve-actor-check" style="' + ghostBtn + '">演员译名自检</button>' +
             '</div>' +
-            '<div style="margin-top:4px;font-size:11px;color:#8b93a5">自检会真实请求 123AV 日文页与 GetAV，逐项显示 HTTP 状态，判断 Alook 上 GetAV 跨站查询是否走通</div>' +
+            '<div id="mve-actor-hint" style="margin-top:4px;font-size:11px;color:#8b93a5">自检会真实请求 123AV 日文页与 GetAV，逐项显示 HTTP 状态，判断 Alook 上 GetAV 跨站查询是否走通</div>' +
             '<pre id="mve-actor-diag-out" style="display:none;margin-top:6px;padding:8px;border-radius:6px;background:#12151d;color:#9db8dd;font-size:11px;white-space:pre-wrap;word-break:break-all;max-height:320px;overflow:auto"></pre>' +
             '<pre id="mve-diag-out" style="display:none;margin-top:6px;padding:8px;border-radius:6px;background:#12151d;color:#9db8dd;font-size:11px;white-space:pre-wrap;word-break:break-all;max-height:180px;overflow:auto"></pre>' +
             '</div>' +
@@ -2555,6 +2555,9 @@
             if (verify) verify.style.display = 'none';
         }
         if (SITE !== '123av') {
+            // 演员自检依赖 123AV 的演员 slug，其他站点不展示无关入口。
+            panel.querySelector('#mve-actor-tools').style.display = 'none';
+            panel.querySelector('#mve-actor-hint').style.display = 'none';
             const label = panel.querySelector('#mve-no-preview-autoplay').closest('label');
             if (label) label.style.display = 'none';
         }
@@ -2589,7 +2592,7 @@
             btn.style.display = config.showButton ? '' : 'none';
             saveConfig(config);
             lastError = null;
-            msg('已保存' + (!config.apiKey ? '（未填 Key：GetAV 精校 / Jable 中文照常使用，未收录的保持原标题）' : ''));
+            msg('已保存' + (!config.apiKey ? '（未填 Key：GetAV 精校 / Manko 中文照常使用，未收录的保持原标题）' : ''));
             togglePanel();
             enhanceTitles();
         });
@@ -2968,7 +2971,7 @@
             panel.querySelector('#mve-no-preview-autoplay').checked = config.noPreviewAutoplay;
             panel.querySelector('#mve-showbtn').checked = config.showButton;
             if (lastError) msg('上次出错：' + lastError);
-            else msg(!config.apiKey ? '未填 API Key：只用 GetAV / Jable 免费中文源，未收录的保持原标题' : '');
+            else msg(!config.apiKey ? '未填 API Key：只用 GetAV / Manko 免费中文源，未收录的保持原标题' : '');
         }
     }
 
