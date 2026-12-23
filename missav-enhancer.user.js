@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 综合增强（含 Jable / GetAV）
 // @namespace    https://missav.ws/
-// @version      4.4.0-dev.1
+// @version      4.4.0-dev.2
 // @description  四站（MissAV / Jable / GetAV / 123AV）通用增强：中文标题链按「缓存 → GetAV 精校中字 → Manko 中文资料 → 大模型兜底」解析，番号为主键跨站复用，不填 Key 也能用；MissAV 翻页去重、片单网格化、预览独占、影片介绍（netflav 主源 + 7mmtv 兜底）；Jable 标题增强与影片介绍；GetAV 标题完整显示、订阅页网格、系列卡、演员 Tab；123AV（仅 /cn）标题修正与完整显示、详情影片介绍 Tab、演员中文名、「我的系列」收藏卡片页、「我的女演员」列表、女演员目录、页脚演员导航与演员专页标题译名，制作商保持原文；123AV 卡片标题按 GetAV 响应式字号 / 1.4 行高显示，隐藏视频封面右上角收藏加号，其他译文保留页面原字号；演员跨页翻译独立执行、缓存立即写回，相同请求自动去重。大模型内置 Kimi / DeepSeek / OpenAI / GLM 预设。
 // @author       Phaeton
 // @license      MIT
@@ -475,68 +475,8 @@
         }, true); // 第三个参数 true = 捕获阶段监听
     }
 
-    /* ================================================================
-     * 模块四-b getav-no-autoplay：GetAV 视频详情禁止自动播放
-     * Vidstack 可能通过 player.play() 自动播放，仅删除 autoplay 属性不够。
-     * document-start 时装好捕获监听；非用户手势触发的 play/playing 立即暂停。
-     * 用户主动点击/按键操作播放器后，把对应 video 加入白名单，后续缓冲恢复、
-     * 暂停后继续播放均不受影响。只监听，不在 React 水合前改 DOM。
-     * ================================================================ */
-
     function isGetavVideoDetailPage() {
         return SITE === 'getav' && /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?videos\/[^/]+\/?$/i.test(location.pathname);
-    }
-
-    const getavManualPlayVideos = new WeakSet();
-    let getavManualPlayer = null;
-    let getavManualPlayAt = 0;
-    let getavNoAutoplayInstalled = false;
-
-    function getavPlayerRoot(target) {
-        if (!target || typeof target.closest !== 'function') return null;
-        return target.closest('[data-media-player]') || (target.tagName === 'VIDEO' ? target : null);
-    }
-
-    function noteGetavManualPlay(event) {
-        if (!config.getavNoAutoplay || !isGetavVideoDetailPage() || event.isTrusted === false) return;
-        if (event.type === 'keydown' && !['Enter', ' '].includes(event.key)) return;
-        const player = getavPlayerRoot(event.target);
-        if (!player) return;
-        getavManualPlayer = player;
-        getavManualPlayAt = Date.now();
-    }
-
-    function guardGetavAutoplay(video, event) {
-        if (!config.getavNoAutoplay || !isGetavVideoDetailPage()) return;
-        if (!video || video.tagName !== 'VIDEO' || isPreviewVideo(video)) return;
-        const player = getavPlayerRoot(video);
-        if (player && player === getavManualPlayer && Date.now() - getavManualPlayAt < 15000) {
-            getavManualPlayVideos.add(video);
-        }
-        video.autoplay = false;
-        if (typeof video.removeAttribute === 'function') video.removeAttribute('autoplay');
-        if (getavManualPlayVideos.has(video)) return;
-        if (!video.paused && typeof video.pause === 'function') video.pause();
-        if (event) {
-            // play 不可取消，但停止继续传播可避免播放器把这次自动播放当成用户播放。
-            if (typeof event.preventDefault === 'function') event.preventDefault();
-            if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
-        }
-    }
-
-    function applyGetavNoAutoplay() {
-        if (!config.getavNoAutoplay || !isGetavVideoDetailPage()) return;
-        document.querySelectorAll('video').forEach((video) => guardGetavAutoplay(video));
-    }
-
-    function initGetavNoAutoplay() {
-        if (getavNoAutoplayInstalled) return;
-        getavNoAutoplayInstalled = true;
-        document.addEventListener('pointerdown', noteGetavManualPlay, true);
-        document.addEventListener('keydown', noteGetavManualPlay, true);
-        document.addEventListener('play', (event) => guardGetavAutoplay(event.target, event), true);
-        document.addEventListener('playing', (event) => guardGetavAutoplay(event.target, event), true);
-        window.addEventListener('pageshow', applyGetavNoAutoplay);
     }
 
     /* ================================================================
@@ -956,7 +896,6 @@
         dedupEnabled: true, // 翻页去重总开关（保存后刷新页面生效）
         gridEnabled: true, // 片单网格化总开关（保存后刷新页面生效）
         previewExclusive: true, // 预览独占：新预览播放时自动暂停上一个（保存后刷新页面生效）
-        getavNoAutoplay: true, // GetAV 视频详情：禁止自动播放，用户主动播放后不再拦截
         getavLongPreview: true, // GetAV 列表：用户触发预览后直接改用 MissAV 同版本 MP4
         noPreviewAutoplay: true, // 123AV 列表：禁止预览视频自动播放，用户主动点按仍可预览
     };
@@ -2561,7 +2500,6 @@
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-dedup" type="checkbox"> 启用翻页去重（刷新生效）</label>' +
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-grid" type="checkbox"> 启用片单网格化（刷新生效）</label>' +
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-preview" type="checkbox"> 预览独占：同时只播放一个预览视频（刷新生效）</label>' +
-            '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-getav-no-autoplay" type="checkbox"> 禁止视频详情自动播放（手动点击仍可播放）</label>' +
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-getav-long-preview" type="checkbox"> GetAV 封面改用 MissAV MP4 预览（失败恢复原预览，刷新生效）</label>' +
             '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input id="mve-no-preview-autoplay" type="checkbox"> 禁止列表预览自动播放（123AV，手动点按仍可预览）</label>' +
             '</div>' +
@@ -2608,7 +2546,7 @@
             });
         }
         if (SITE !== 'getav') {
-            ['#mve-getav-no-autoplay', '#mve-getav-long-preview'].forEach((sel) => {
+            ['#mve-getav-long-preview'].forEach((sel) => {
                 const label = panel.querySelector(sel).closest('label');
                 if (label) label.style.display = 'none';
             });
@@ -2644,14 +2582,12 @@
                 dedupEnabled: panel.querySelector('#mve-dedup').checked,
                 gridEnabled: panel.querySelector('#mve-grid').checked,
                 previewExclusive: panel.querySelector('#mve-preview').checked,
-                getavNoAutoplay: panel.querySelector('#mve-getav-no-autoplay').checked,
                 getavLongPreview: panel.querySelector('#mve-getav-long-preview').checked,
                 noPreviewAutoplay: panel.querySelector('#mve-no-preview-autoplay').checked,
                 showButton: panel.querySelector('#mve-showbtn').checked,
             };
             btn.style.display = config.showButton ? '' : 'none';
             saveConfig(config);
-            applyGetavNoAutoplay();
             lastError = null;
             msg('已保存' + (!config.apiKey ? '（未填 Key：GetAV 精校 / Jable 中文照常使用，未收录的保持原标题）' : ''));
             togglePanel();
@@ -3028,7 +2964,6 @@
             panel.querySelector('#mve-dedup').checked = config.dedupEnabled;
             panel.querySelector('#mve-grid').checked = config.gridEnabled;
             panel.querySelector('#mve-preview').checked = config.previewExclusive;
-            panel.querySelector('#mve-getav-no-autoplay').checked = config.getavNoAutoplay;
             panel.querySelector('#mve-getav-long-preview').checked = config.getavLongPreview;
             panel.querySelector('#mve-no-preview-autoplay').checked = config.noPreviewAutoplay;
             panel.querySelector('#mve-showbtn').checked = config.showButton;
@@ -6066,10 +6001,8 @@
         }
         // GetAV 是 React 应用：水合前任何 DOM 写入都会触发 #418 并被整棵重建，
         // 因此设置入口、界面增强、标题链、Observer 全部等水合完成后再启动。
-        // 自动播放拦截已在 document-start 安装，这里在水合后才清理已有播放器状态。
         if (SITE === 'getav') {
             whenHydrated(() => {
-                safe('getav-no-autoplay-apply', applyGetavNoAutoplay);
                 safe('settings-ui', buildUI);
                 if (!btn) buildFallbackButton(); // 面板没建出来 → 放兜底按钮报告原因
                 safe('getav-ui', initGetavUi);
@@ -6097,7 +6030,6 @@
     }
 
     // 此入口不依赖 body，也不写 DOM；必须在播放器开始加载前安装。
-    if (SITE === 'getav') safe('getav-no-autoplay', initGetavNoAutoplay);
     if (SITE === 'getav') safe('getav-long-preview', initGetavLongPreview);
     if (SITE === '123av') safe('123av-preview-guard', init123avPreviewGuard);
 
